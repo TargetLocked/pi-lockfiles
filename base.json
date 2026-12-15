@@ -1,0 +1,10 @@
+{
+  "lockfileVersion": 1,
+  "note": "Packages every client gets.",
+  "packages": [
+    {
+      "source": "git:github.com/TargetLocked/pi-lockfile@fd9c122068c9791c6d35d17e54b399d56d08ad33bd313628d5243d85d01eb44c",
+      "note": "pi-lockfile itself. Not in watch.json: bumped by hand."
+    }
+  ]
+}
