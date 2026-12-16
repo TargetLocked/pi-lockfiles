@@ -7,6 +7,8 @@ import { after, before, describe, it } from "node:test";
 
 const repoDir = mkdtempSync(join(tmpdir(), "lockfiles-test-"));
 process.env.LOCKFILES_ROOT = repoDir;
+// record() commits with plain git: give it an identity on machines without one (CI).
+Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" });
 const { changeViolations, record, verify } = await import("./lockfiles.mjs");
 
 const A = "a".repeat(40);
