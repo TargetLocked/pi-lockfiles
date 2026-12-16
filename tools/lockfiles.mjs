@@ -425,10 +425,16 @@ export function submit({ repo, dryRun } = {}) {
 
 	git(["push", "-q", "-u", "origin", branch], { timeout: 300_000 });
 	const [owner] = slug.split("/");
-	const open = JSON.parse(gh(["api", `repos/${slug}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`]));
-	if (open.length) return { branch, slug, title, url: open[0].html_url, existing: true };
-	const created = JSON.parse(gh(["api", "--method", "POST", `repos/${slug}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", "base=main", "-f", `body=${body}`]));
-	return { branch, slug, title, url: created.html_url };
+	try {
+		const open = JSON.parse(gh(["api", `repos/${slug}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`]));
+		if (open.length) return { branch, slug, title, url: open[0].html_url, existing: true };
+		const created = JSON.parse(gh(["api", "--method", "POST", `repos/${slug}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", "base=main", "-f", `body=${body}`]));
+		return { branch, slug, title, url: created.html_url };
+	} catch (err) {
+		throw new Error(
+			[`${branch} is pushed, but its pull request could not be opened: ${err.message}`, `Open it against main on ${slug} with exactly this title and body:`, "--- title ---", title, "--- body ---", body].join("\n"),
+		);
+	}
 }
 
 function repoSlug() {
