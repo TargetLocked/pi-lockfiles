@@ -9,7 +9,7 @@ const repoDir = mkdtempSync(join(tmpdir(), "lockfiles-test-"));
 process.env.LOCKFILES_ROOT = repoDir;
 // record() commits with plain git: give it an identity on machines without one (CI).
 Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" });
-const { changeViolations, record, verify } = await import("./lockfiles.mjs");
+const { begin, changeViolations, prText, record, submit, verify } = await import("./lockfiles.mjs");
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -77,6 +77,18 @@ describe("changeViolations", () => {
 	});
 });
 
+describe("prText", () => {
+	it("builds the PR from the public commit messages only", () => {
+		const { title, body } = prText(
+			[{ subject: "acme/pi-tools: new..bbbbbbb approved", body: "small, clean\nReport: https://example.test/r\n\nLockfile-Audit: github.com/acme/pi-tools\n" }],
+			"2026-12-16",
+		);
+		assert.equal(title, "Audit 2026-12-16: 1 package");
+		assert.match(body, /^- acme\/pi-tools: new..bbbbbbb approved: small, clean \(\[report\]\(https:\/\/example.test\/r\)\)$/m);
+		assert.doesNotMatch(body, /Lockfile-Audit/);
+	});
+});
+
 describe("record and verify", () => {
 	it("records a first approval, then an escalation, as verifiable commits", () => {
 		const start = git("rev-parse", "HEAD");
@@ -113,6 +125,28 @@ describe("record and verify", () => {
 		assert.match(report[0].violations.join(), /not an audit commit/);
 		assert.deepEqual(verify(start, "HEAD"), [], "without auditOnly it is ignored");
 		git("reset", "-q", "--hard", start);
+	});
+	it("begins a branch from origin/main and submits only audit commits (dry run)", () => {
+		const origin = mkdtempSync(join(tmpdir(), "lockfiles-origin-"));
+		git("init", "-q", "--bare", origin);
+		git("remote", "add", "origin", origin);
+		git("push", "-q", "origin", "HEAD:main");
+		const branch = begin(new Date("2026-12-20T03:41:00Z"));
+		assert.equal(branch, "audit/2026-12-20-0341");
+		assert.throws(() => submit({ dryRun: true, repo: "o/r" }), /no audit commits/);
+		const r0 = read("reviews.json");
+		record({ repo: OTHER, commit: B, verdict: "escalated", reason: "new host", offline: true, skipValidate: true, date: "2026-12-20" });
+		const r = submit({ dryRun: true, repo: "o/r" });
+		assert.equal(r.title, "Audit 2026-12-20: 1 package");
+		assert.match(r.body, /acme\/other: aaaaaaa..bbbbbbb escalated: new host/);
+		write("README.md", "y\n");
+		git("commit", "-q", "-am", "stray");
+		assert.throws(() => submit({ dryRun: true, repo: "o/r" }), /not an audit commit/);
+		git("switch", "-q", "main");
+		git("branch", "-q", "-D", branch);
+		git("remote", "remove", "origin");
+		rmSync(origin, { recursive: true, force: true });
+		assert.deepEqual(read("reviews.json"), r0);
 	});
 	it("refuses to record into a dirty tree or for an unwatched package", () => {
 		assert.throws(() => record({ repo: "github.com/x/y", commit: A, verdict: "approved", reason: "r", offline: true, skipValidate: true }), /not in watch.json/);

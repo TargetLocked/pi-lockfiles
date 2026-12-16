@@ -300,11 +300,22 @@ export function validate() {
 	return runs;
 }
 
+/**
+ * pi-lockfile's validator at the version clients run: the commit base.json pins, or, when
+ * base.json lets it follow a branch (or leaves it out), the current tip of that branch
+ * (the default branch).
+ */
 function validatorCheckout() {
 	if (process.env.PI_LOCKFILE_DIR) return resolve(process.env.PI_LOCKFILE_DIR);
-	const pin = findEntry(readJson("base.json"), SELF_IDENTITY)?.ref;
-	if (!pin || !SHA_RE.test(pin)) throw new Error(`base.json does not pin ${SELF_IDENTITY}; set PI_LOCKFILE_DIR`);
+	const ref = findEntry(readJson("base.json", true), SELF_IDENTITY)?.ref;
 	const dir = join(ROOT, ".cache", "pi-lockfile");
+	if (!ref || !SHA_RE.test(ref)) {
+		rmSync(dir, { recursive: true, force: true });
+		mkdirSync(dirname(dir), { recursive: true });
+		git(["clone", "-q", "--depth", "1", ...(ref ? ["--branch", ref] : []), `https://${SELF_IDENTITY}`, dir], { timeout: 300_000 });
+		return dir;
+	}
+	const pin = ref;
 	let head;
 	try {
 		head = git(["-C", dir, "rev-parse", "HEAD"]).trim();
@@ -359,6 +370,80 @@ export function verify(from, to = "HEAD", { auditOnly = false } = {}) {
 		report.push({ commit: c, identity, violations: changeViolations(identity, before, after, changed) });
 	}
 	return report;
+}
+
+// ---------- audit branches and pull requests ----------
+
+/** Start a run's branch from the current origin/main. */
+export function begin(now = new Date()) {
+	const dirty = git(["status", "--porcelain"]).trim();
+	if (dirty) throw new Error(`working tree is not clean:\n${dirty}`);
+	git(["fetch", "-q", "origin", "main"], { timeout: 120_000 });
+	const stamp = now.toISOString();
+	const branch = `audit/${stamp.slice(0, 10)}-${stamp.slice(11, 13)}${stamp.slice(14, 16)}`;
+	git(["switch", "-q", "-c", branch, "FETCH_HEAD"]);
+	return branch;
+}
+
+/** Pull request title and body from the run's audit commits: only what those public commits already say. */
+export function prText(commits, date) {
+	const lines = commits.map(({ subject, body }) => {
+		const paragraphs = body.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+		const reason = paragraphs.find((p) => !p.startsWith(`${TRAILER}:`) && !p.startsWith("Report:"))?.split("\n")[0];
+		const report = body.match(/^Report: (\S+)/m)?.[1];
+		return `- ${subject}${reason ? `: ${reason}` : ""}${report ? ` ([report](${report}))` : ""}`;
+	});
+	return {
+		title: `Audit ${date}: ${commits.length} package${commits.length === 1 ? "" : "s"}`,
+		body: [...lines, "", "Merged by merge-audit.yml once verify passes. Reports are private."].join("\n"),
+	};
+}
+
+/**
+ * Verify the branch (audit commits only), push it and open its pull request through
+ * GitHub's REST API (`gh api`; GraphQL is not needed). Never merges.
+ */
+export function submit({ repo, dryRun } = {}) {
+	const branch = git(["branch", "--show-current"]).trim();
+	if (!branch.startsWith("audit/")) throw new Error(`not on an audit/ branch (on ${branch || "a detached HEAD"}); start with \`begin\``);
+	const dirty = git(["status", "--porcelain"]).trim();
+	if (dirty) throw new Error(`working tree is not clean:\n${dirty}`);
+	git(["fetch", "-q", "origin", "main"], { timeout: 120_000 });
+	const base = git(["merge-base", "FETCH_HEAD", "HEAD"]).trim();
+	const report = verify(base, "HEAD", { auditOnly: true });
+	if (report.length === 0) throw new Error("the branch has no audit commits: nothing to submit");
+	const bad = report.filter((r) => r.violations.length);
+	if (bad.length) throw new Error(`refusing to submit:\n${bad.map((r) => `  ${r.commit.slice(0, 12)} ${r.identity}\n    - ${r.violations.join("\n    - ")}`).join("\n")}`);
+
+	const commits = git(["rev-list", "--reverse", `${base}..HEAD`]).split("\n").filter(Boolean).map((c) => ({
+		subject: git(["log", "-1", "--format=%s", c]).trim(),
+		body: git(["log", "-1", "--format=%b", c]),
+	}));
+	const { title, body } = prText(commits, branch.slice("audit/".length, "audit/".length + 10));
+	const slug = repo ?? repoSlug();
+	if (dryRun) return { branch, slug, title, body };
+
+	git(["push", "-q", "-u", "origin", branch], { timeout: 300_000 });
+	const [owner] = slug.split("/");
+	const open = JSON.parse(gh(["api", `repos/${slug}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`]));
+	if (open.length) return { branch, slug, title, url: open[0].html_url, existing: true };
+	const created = JSON.parse(gh(["api", "--method", "POST", `repos/${slug}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", "base=main", "-f", `body=${body}`]));
+	return { branch, slug, title, url: created.html_url };
+}
+
+function repoSlug() {
+	const url = git(["remote", "get-url", "origin"]).trim();
+	const m = url.match(/([^/:]+)\/([^/]+?)(?:\.git)?\/?$/);
+	if (!m) throw new Error(`cannot tell owner/repo from origin ${url}; pass --repo owner/repo`);
+	return `${m[1]}/${m[2]}`;
+}
+
+function gh(args) {
+	try {
+		return execFileSync("gh", args, { cwd: ROOT, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
+	} catch (err) {
+		throw new Error(`gh ${args.slice(0, 3).join(" ")} failed: ${(err.stderr || err.message).trim()}`);
+	}
 }
 
 // ---------- helpers ----------
@@ -417,7 +502,7 @@ function parseFlags(args) {
 	for (let i = 0; i < args.length; i++) {
 		const a = args[i];
 		if (!a.startsWith("--")) rest.push(a);
-		else if (["--offline", "--skip-validate", "--no-commit", "--github-output", "--json", "--audit-only"].includes(a)) flags[camel(a.slice(2))] = true;
+		else if (["--offline", "--skip-validate", "--no-commit", "--github-output", "--json", "--audit-only", "--dry-run"].includes(a)) flags[camel(a.slice(2))] = true;
 		else flags[camel(a.slice(2))] = args[++i];
 	}
 	return { flags, rest };
@@ -463,6 +548,16 @@ async function main(argv) {
 			console.log(r.commit ? `committed ${r.commit.slice(0, 12)} ${r.subject}` : `would commit: ${r.subject} (${r.changed.join(", ")})`);
 			return 0;
 		}
+		case "begin": {
+			console.log(begin());
+			return 0;
+		}
+		case "submit": {
+			const r = submit({ repo: flags.repo, dryRun: flags.dryRun });
+			if (flags.dryRun) console.log(`would push ${r.branch} and open on ${r.slug}:\n${r.title}\n\n${r.body}`);
+			else console.log(`${r.existing ? "already open" : "opened"}: ${r.url}`);
+			return 0;
+		}
 		case "validate": {
 			const runs = validate();
 			for (const files of runs) console.log(`ok  ${files.join(" + ")}`);
@@ -489,6 +584,8 @@ async function main(argv) {
 					"usage:",
 					"  node tools/lockfiles.mjs check [--github-output]",
 					"  node tools/lockfiles.mjs record --repo HOST/OWNER/REPO --commit SHA --verdict approved|escalated|rejected --reason TEXT [--report URL] [--offline] [--no-commit]",
+					"  node tools/lockfiles.mjs begin                     # start audit/<date>-<time> from origin/main",
+					"  node tools/lockfiles.mjs submit [--dry-run] [--repo OWNER/REPO]   # verify, push, open the PR (REST)",
 					"  node tools/lockfiles.mjs validate",
 					"  node tools/lockfiles.mjs verify FROM [TO] [--audit-only]",
 				].join("\n"),

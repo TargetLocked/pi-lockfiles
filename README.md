@@ -31,11 +31,16 @@ Plain Node (20+ for most commands, 22.18+ for `validate`), no dependencies.
 ```sh
 node tools/lockfiles.mjs check      # watched packages whose track branch has unreviewed commits (JSON)
 node tools/lockfiles.mjs validate   # every lockfile, and base.json with each other one, through pi-lockfile's
-                                    # own parser at the commit base.json pins
+                                    # own parser at the version base.json gives it (a pinned commit, or the
+                                    # tip of the branch it follows)
+node tools/lockfiles.mjs begin      # start this run's branch audit/<date>-<time> from origin/main
 node tools/lockfiles.mjs record --repo github.com/owner/repo --commit <tip> \
   --verdict approved|escalated|rejected --reason "one line" --report <url>
-node tools/lockfiles.mjs verify <from> [<to>]
+node tools/lockfiles.mjs submit     # verify the branch (audit commits only), push it, open its PR
+node tools/lockfiles.mjs verify <from> [<to>] [--audit-only]
 ```
+
+`submit` opens the pull request through GitHub's REST API (`gh api`), because GraphQL is blocked in the audit task's environment. The PR's title and body are built from the audit commits' messages, which are public anyway.
 
 `record` is the only way an audit changes the repo. It sets the package's entry in `reviews.json` and, when approved, the pin (or adds `{"source": ...}` on a first audit); checks that the approved commit is on the upstream `track` branch; refuses any change beyond that; validates; and commits with a `Lockfile-Audit: <repo>` trailer. `verify` re-checks every commit carrying that trailer. These rules catch mistakes. They do not stop a compromised audit task, which has push access anyway; `git log` and `git revert` are the backstop.
 
