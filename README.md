@@ -68,7 +68,7 @@ Add `"tags": "v*"` (a tag pattern; only `*` is special) to audit releases rather
 { "repo": "github.com/owner/pi-something", "track": "main", "tags": "v*", "lockfiles": ["base.json"] }
 ```
 
-- `check` then targets the newest matching tag, by version order (`v1.10.0` after `v1.9.2`, a pre-release before its release), instead of the branch tip. Pushes after a release don't start an audit; the next tag does.
+- `check` then targets the newest matching tag, by version order (`v1.10.0` after `v1.9.2`, a pre-release before its release), instead of the branch tip. Only the part matched by `*` is compared, so a monorepo that tags each package separately works with a per-package pattern such as `"tags": "pi-statusline-v*"` next to `"paths"`. Pushes after a release don't start an audit; the next tag does.
 - The pin is still the commit the tag points at, never the tag name, because tags can be moved. An approved commit must still be on `track`.
 - Without `tags`, a package follows its branch as before. A repository with no matching tag shows up as an error in `check`.
 

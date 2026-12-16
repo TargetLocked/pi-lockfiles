@@ -253,5 +253,8 @@ describe("following release tags", () => {
 		assert.deepEqual(newestTag(out, "v*"), { tag: "v1.10.0", commit: C });
 		assert.deepEqual(newestTag(out, "v1.2.*"), { tag: "v1.2.0", commit: A });
 		assert.equal(newestTag(out, "release-*"), undefined);
+		// One monorepo, one tag series per package; digits in a package name are not the version.
+		const mono = [`${A}\trefs/tags/pi-s3-v0.9.0`, `${B}\trefs/tags/pi-s3-v0.10.0`, `${C}\trefs/tags/pi-s4-v9.0.0`, `${C}\trefs/tags/pi-s3-extra-v5.0.0`].join("\n");
+		assert.deepEqual(newestTag(mono, "pi-s3-v*"), { tag: "pi-s3-v0.10.0", commit: B });
 	});
 });
