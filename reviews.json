@@ -1,4 +1,11 @@
 {
   "reviewsVersion": 1,
-  "reviews": {}
+  "reviews": {
+    "github.com/lxdlam/pi-bifrost-provider": {
+      "commit": "c2b605fd61ba807ea61a1e2b71f24f3f6128aee7",
+      "base": null,
+      "verdict": "approved",
+      "date": "2026-12-16"
+    }
+  }
 }
