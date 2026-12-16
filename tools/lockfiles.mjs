@@ -692,7 +692,7 @@ function writeGithubOutput(name, value) {
 
 export function firePayload(result) {
 	return [
-		"Pending updates found by `node tools/lockfiles.mjs check` in TargetLocked/pi-lockfiles.",
+		`Pending updates found by \`node tools/lockfiles.mjs check\` in ${process.env.GITHUB_REPOSITORY ?? "this lockfiles repository"}.`,
 		"Audit exactly these, base..tip (base null means a first audit of the whole package):",
 		"",
 		"```json",
