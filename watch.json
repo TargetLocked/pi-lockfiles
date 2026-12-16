@@ -1,4 +1,13 @@
 {
   "watchVersion": 1,
-  "packages": []
+  "packages": [
+    {
+      "repo": "github.com/lxdlam/pi-bifrost-provider",
+      "track": "master",
+      "lockfiles": [
+        "base.json"
+      ],
+      "note": "pi provider for my Bifrost gateway"
+    }
+  ]
 }
