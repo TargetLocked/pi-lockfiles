@@ -42,13 +42,16 @@ export function parseWatch(doc) {
 		if (!isObject(p)) return errors.push(`${at}: not an object`);
 		for (const key of Object.keys(p)) {
 			if (key === "lastReview") errors.push(`${at}: lastReview moved to ${REVIEWS}`);
-			else if (!["repo", "track", "lockfiles", "paths", "alsoWatch", "note"].includes(key)) errors.push(`${at}: unknown key "${key}"`);
+			else if (!["repo", "track", "tags", "lockfiles", "paths", "alsoWatch", "note"].includes(key)) errors.push(`${at}: unknown key "${key}"`);
 		}
 		if (typeof p.repo !== "string" || !REPO_RE.test(p.repo)) errors.push(`${at}: "repo" must look like github.com/owner/repo`);
 		else if (seen.has(p.repo)) errors.push(`${at}: ${p.repo} is listed twice`);
 		else seen.add(p.repo);
 		if (p.repo === SELF_IDENTITY) errors.push(`${at}: pi-lockfile itself is bumped by hand, not watched`);
 		if (typeof p.track !== "string" || !/^[A-Za-z0-9._/-]+$/.test(p.track)) errors.push(`${at}: "track" must be a branch name`);
+		if (p.tags !== undefined && (typeof p.tags !== "string" || !/^[A-Za-z0-9._/*-]+$/.test(p.tags))) {
+			errors.push(`${at}: "tags" must be a tag pattern such as "v*" (only * is special)`);
+		}
 		if (!Array.isArray(p.lockfiles) || p.lockfiles.length === 0 || !p.lockfiles.every(isLockfileName)) {
 			errors.push(`${at}: "lockfiles" must list lockfile names such as "base.json"`);
 		}
@@ -237,6 +240,41 @@ export function changeViolations(identity, before, after, changedPaths) {
 
 // ---------- commands ----------
 
+/**
+ * The newest tag matching `pattern` (`*` matches anything) and the commit it points at.
+ * "Newest" is by version order (v1.10.0 > v1.9.2, a pre-release < its release), not by
+ * date, so moving or re-pushing an old tag cannot make it the target.
+ */
+export function newestTag(lsRemoteTagsOutput, pattern) {
+	const re = new RegExp(`^${pattern.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+	const tags = new Map();
+	for (const line of lsRemoteTagsOutput.split("\n").filter(Boolean)) {
+		const [sha, ref] = line.split("\t");
+		const m = ref?.match(/^refs\/tags\/(.+?)(\^\{\})?$/);
+		if (!m || !re.test(m[1])) continue;
+		// An annotated tag is listed twice; the peeled (^{}) line is the commit.
+		if (m[2] || !tags.has(m[1])) tags.set(m[1], sha);
+	}
+	if (tags.size === 0) return undefined;
+	const [tag] = [...tags.keys()].sort(compareVersions).slice(-1);
+	return { tag, commit: tags.get(tag) };
+}
+
+export function compareVersions(a, b) {
+	const parse = (t) => {
+		const m = t.match(/(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?/);
+		return m ? { nums: m[1].split(".").map(Number), pre: m[2] } : { nums: [], pre: t };
+	};
+	const x = parse(a);
+	const y = parse(b);
+	for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+		const d = (x.nums[i] ?? 0) - (y.nums[i] ?? 0);
+		if (d !== 0) return d;
+	}
+	if (x.pre === undefined || y.pre === undefined) return x.pre === y.pre ? a.localeCompare(b) : x.pre === undefined ? 1 : -1;
+	return x.pre.localeCompare(y.pre, "en", { numeric: true }) || a.localeCompare(b);
+}
+
 function lsRemote(url, ref) {
 	const out = git(["ls-remote", "--", url, ref], { timeout: 60_000 });
 	const line = out.split("\n").find((l) => l.endsWith(`\t${ref}`));
@@ -250,13 +288,21 @@ export function check() {
 	const result = { pending: [], current: [], errors: [] };
 	for (const p of watch.packages) {
 		try {
-			const tip = lsRemote(`https://${p.repo}`, `refs/heads/${p.track}`);
+			let tip;
+			let tag;
+			if (p.tags) {
+				const newest = newestTag(git(["ls-remote", "--tags", "--", `https://${p.repo}`], { timeout: 60_000 }), p.tags);
+				if (!newest) throw new Error(`no tag matches ${p.tags}`);
+				({ tag, commit: tip } = newest);
+			} else {
+				tip = lsRemote(`https://${p.repo}`, `refs/heads/${p.track}`);
+			}
 			const files = Object.fromEntries(p.lockfiles.map((f) => [f, readJson(f, true)]));
 			const base = currentPin(p, files);
 			const pinnedEverywhere = p.lockfiles.every((f) => expectedKeys(p).every((k) => findByKey(files[f], k)?.ref === tip));
 			const review = reviews[p.repo];
 			const reviewed = review?.commit === tip;
-			const item = { repo: p.repo, track: p.track, lockfiles: p.lockfiles, ...(p.paths ? { paths: p.paths } : {}), base, tip, firstAudit: base === null };
+			const item = { repo: p.repo, track: p.track, ...(tag ? { tag } : {}), lockfiles: p.lockfiles, ...(p.paths ? { paths: p.paths } : {}), base, tip, firstAudit: base === null };
 			if (pinnedEverywhere || reviewed) {
 				result.current.push({ ...item, reason: reviewed && !pinnedEverywhere ? `tip already reviewed: ${review.verdict}` : "pinned at tip" });
 				continue;

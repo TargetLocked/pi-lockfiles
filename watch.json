@@ -4,6 +4,7 @@
     {
       "repo": "github.com/lxdlam/pi-bifrost-provider",
       "track": "master",
+      "tags": "v*",
       "lockfiles": [
         "base.json"
       ],
