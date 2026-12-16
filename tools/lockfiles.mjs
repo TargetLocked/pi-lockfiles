@@ -246,18 +246,21 @@ export function changeViolations(identity, before, after, changedPaths) {
  * date, so moving or re-pushing an old tag cannot make it the target.
  */
 export function newestTag(lsRemoteTagsOutput, pattern) {
-	const re = new RegExp(`^${pattern.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+	// Each * becomes a capture group; versions are compared on what the *s matched, so a
+	// per-package prefix (`pi-foo-v*`) is never read as part of the version.
+	const re = new RegExp(`^${pattern.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("(.*)")}$`);
 	const tags = new Map();
 	for (const line of lsRemoteTagsOutput.split("\n").filter(Boolean)) {
 		const [sha, ref] = line.split("\t");
 		const m = ref?.match(/^refs\/tags\/(.+?)(\^\{\})?$/);
-		if (!m || !re.test(m[1])) continue;
+		const hit = m && m[1].match(re);
+		if (!hit) continue;
 		// An annotated tag is listed twice; the peeled (^{}) line is the commit.
-		if (m[2] || !tags.has(m[1])) tags.set(m[1], sha);
+		if (m[2] || !tags.has(m[1])) tags.set(m[1], { sha, version: hit.slice(1).join("") || m[1] });
 	}
 	if (tags.size === 0) return undefined;
-	const [tag] = [...tags.keys()].sort(compareVersions).slice(-1);
-	return { tag, commit: tags.get(tag) };
+	const [tag] = [...tags.keys()].sort((a, b) => compareVersions(tags.get(a).version, tags.get(b).version) || a.localeCompare(b)).slice(-1);
+	return { tag, commit: tags.get(tag).sha };
 }
 
 export function compareVersions(a, b) {
