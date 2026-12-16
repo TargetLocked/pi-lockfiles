@@ -29,7 +29,8 @@ A machine-specific lockfile goes next to `base.json` (for example `laptop.json`)
 Plain Node (20+ for most commands, 22.18+ for `validate`), no dependencies.
 
 ```sh
-node tools/lockfiles.mjs check      # watched packages whose track branch has unreviewed commits (JSON)
+node tools/lockfiles.mjs check      # watched packages whose track branch has unreviewed commits (JSON);
+                                    # for paths, only commits that change what clients run
 node tools/lockfiles.mjs validate   # every lockfile, and base.json with each other one, through pi-lockfile's
                                     # own parser at the version base.json gives it (a pinned commit, or the
                                     # tip of the branch it follows)
@@ -42,7 +43,7 @@ node tools/lockfiles.mjs verify <from> [<to>] [--audit-only]
 
 `submit` opens the pull request through GitHub's REST API (`gh api`), because GraphQL is blocked in the audit task's environment. The PR's title and body are built from the audit commits' messages, which are public anyway.
 
-`record` is the only way an audit changes the repo. It sets the package's entry in `reviews.json` and, when approved, the pin (or adds `{"source": ...}` on a first audit); checks that the approved commit is on the upstream `track` branch; refuses any change beyond that; validates; and commits with a `Lockfile-Audit: <repo>` trailer. `verify` re-checks every commit carrying that trailer. These rules catch mistakes. They do not stop a compromised audit task, which has push access anyway; `git log` and `git revert` are the backstop.
+`record` is the only way an audit changes the repo. It sets the package's entry in `reviews.json` and, when approved, the pin (or adds `{"source": ...}`, one per path for a monorepo, on a first audit); checks that the approved commit is on the upstream `track` branch; refuses any change beyond that; validates; and commits with a `Lockfile-Audit: <repo>` trailer. `verify` re-checks every commit carrying that trailer. These rules catch mistakes. They do not stop a compromised audit task, which has push access anyway; `git log` and `git revert` are the backstop.
 
 ## watch.json
 
@@ -58,6 +59,20 @@ Mine alone: the audit never changes it.
 ```
 
 `track` is the upstream branch to follow; `lockfiles` lists where the package's pin lives.
+
+### Packages inside a monorepo
+
+To use some packages of a monorepo rather than the whole repository, list their directories in `paths`:
+
+```json
+{ "repo": "github.com/owner/pi-packages", "track": "main", "lockfiles": ["base.json"], "paths": ["packages/pi-foo"] }
+```
+
+- Each path becomes its own lockfile entry, `{"source": "git:<repo>@<commit>", "path": "packages/pi-foo"}`, which pi-lockfile installs from one shared checkout. So all paths of a repository share one pin, and one audit and one review cover them together.
+- `check` only reports the repository as pending when something a client actually runs changed since the pin: the paths themselves; for an npm workspace root, the sibling packages they depend on; and, when they have dependencies, the root `package.json` and `package-lock.json` the install reads. Commits that touch only other packages leave the pin where it is, at no cost.
+- `alsoWatch` (optional) adds more files or directories to compare, for a package that loads code from elsewhere in the repository by relative path. The audit says when one is needed.
+
+Lockfile entries with `path` need pi-lockfile 0.2 or later, both on clients and as the validator.
 
 To start watching a package, add an entry. The push starts its first audit, which, if it approves, adds the entry to each listed lockfile. To stop, remove the entry from `watch.json` and from the lockfiles.
 
