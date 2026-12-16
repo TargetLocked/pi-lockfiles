@@ -9,7 +9,7 @@ const repoDir = mkdtempSync(join(tmpdir(), "lockfiles-test-"));
 process.env.LOCKFILES_ROOT = repoDir;
 // record() commits with plain git: give it an identity on machines without one (CI).
 Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" });
-const { begin, changeViolations, parseWatch, prText, record, submit, verify, watchedChanges } = await import("./lockfiles.mjs");
+const { begin, changeViolations, compareVersions, newestTag, parseWatch, prText, record, submit, verify, watchedChanges } = await import("./lockfiles.mjs");
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -237,5 +237,21 @@ describe("monorepos watched by paths", () => {
 		assert.deepEqual(watchedChanges(up, pkg, null, v3).changed, r12.watched, "a first audit covers everything watched");
 		assert.deepEqual(watchedChanges(up, { repo: MONO, paths: ["packages/b"] }, v1, v3).watched, ["packages/b"], "no dependencies, no root files");
 		rmSync(up, { recursive: true, force: true });
+	});
+});
+
+describe("following release tags", () => {
+	it("accepts a tag pattern in watch.json", () => {
+		const w = (tags) => () => parseWatch({ watchVersion: 1, packages: [{ repo: PKG, track: "main", tags, lockfiles: ["base.json"] }] });
+		assert.doesNotThrow(w("v*"));
+		assert.throws(w("v[0-9]*"), /"tags" must be a tag pattern/);
+		assert.throws(w(true), /"tags" must be a tag pattern/);
+	});
+	it("picks the newest matching tag by version, and the commit an annotated tag points at", () => {
+		assert.deepEqual(["v1.10.0", "v1.9.2", "v1.10.0-rc.10", "v1.10.0-rc.2"].sort(compareVersions), ["v1.9.2", "v1.10.0-rc.2", "v1.10.0-rc.10", "v1.10.0"]);
+		const out = [`${A}\trefs/tags/v1.2.0`, `${B}\trefs/tags/v1.10.0`, `${C}\trefs/tags/v1.10.0^{}`, `${A}\trefs/tags/nightly`].join("\n");
+		assert.deepEqual(newestTag(out, "v*"), { tag: "v1.10.0", commit: C });
+		assert.deepEqual(newestTag(out, "v1.2.*"), { tag: "v1.2.0", commit: A });
+		assert.equal(newestTag(out, "release-*"), undefined);
 	});
 });
