@@ -1,0 +1,55 @@
+# Weekly (and whenever watch.json changes): find watched packages with unreviewed
+# upstream commits and, only if there are any, start the audit task with that list.
+name: check upstream
+
+on:
+  schedule:
+    - cron: "41 4 * * 0" # Sundays 04:41 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [watch.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-upstream
+  cancel-in-progress: false
+
+env:
+  ROUTINE_ID: trig_01WYHLiQPWCNvZ85k7xdn33C
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - id: check
+        # Exit 2 = some packages could not be checked; the others still count, so record
+        # the code, start the task for what is pending, and fail the job at the end.
+        run: |
+          code=0
+          node tools/lockfiles.mjs check --github-output || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" != 0 ] && [ "$code" != 2 ]; then exit "$code"; fi
+      - name: Start the audit task
+        if: steps.check.outputs.pending != '' && steps.check.outputs.pending != '0'
+        env:
+          TOKEN: ${{ secrets.CC_ROUTINE_TOKEN }}
+          PAYLOAD: ${{ steps.check.outputs.payload }}
+        run: |
+          jq -n --arg text "$PAYLOAD" '{text: $text}' |
+            curl --fail-with-body -sS -X POST "https://api.anthropic.com/v1/claude_code/routines/$ROUTINE_ID/fire" \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "anthropic-version: 2023-06-01" \
+              -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
+              -H "Content-Type: application/json" \
+              --data-binary @-
+      - name: Fail if some packages could not be checked
+        if: steps.check.outputs.code == '2'
+        run: exit 1

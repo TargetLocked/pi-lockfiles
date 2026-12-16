@@ -1,6 +1,6 @@
 # pi-lockfiles
 
-Lockfiles for [pi-lockfile](https://github.com/TargetLocked/pi-lockfile): the exact commits of the pi packages my pi clients may run. A weekly scheduled audit moves the pins forward. Full audit reports live in a separate doc, so this repo holds only lockfiles and the watch list.
+Lockfiles for [pi-lockfile](https://github.com/TargetLocked/pi-lockfile): the exact commits of the pi packages my pi clients may run. Audits move the pins forward. Full audit reports live in a separate doc, so this repo holds only lockfiles, the watch list and the tooling that guards them.
 
 ## Use from a client
 
@@ -20,13 +20,23 @@ A machine-specific lockfile goes next to `base.json` (for example `laptop.json`)
 |---|---|---|
 | `base.json`, other `*.json` lockfiles | the audit, and me | The pins clients enforce. Format: [pi-lockfile README](https://github.com/TargetLocked/pi-lockfile#lockfile-format). |
 | `watch.json` | me (`packages`), the audit (`lastReview`) | Which packages the audit follows, and where. |
+| `tools/lockfiles.mjs` | me | The deterministic parts: checking upstream, recording a review, validating, verifying. |
+| `.github/workflows/` | me | `check.yml` starts the audit when needed; `verify.yml` guards `main`. |
 
-Check every change before committing it, the same way clients will read it:
+## tools/lockfiles.mjs
+
+Plain Node (20+ for most commands, 22.18+ for `validate`), no dependencies.
 
 ```sh
-node <pi-lockfile checkout>/src/cli.ts validate base.json            # each lockfile on its own
-node <pi-lockfile checkout>/src/cli.ts validate base.json laptop.json # base with each machine lockfile
+node tools/lockfiles.mjs check      # watched packages whose track branch has unreviewed commits (JSON)
+node tools/lockfiles.mjs validate   # every lockfile, and base.json with each other one, through pi-lockfile's
+                                    # own parser at the commit base.json pins
+node tools/lockfiles.mjs record --repo github.com/owner/repo --commit <tip> \
+  --verdict approved|escalated|rejected --reason "one line" --report <url>
+node tools/lockfiles.mjs verify <from> [<to>]
 ```
+
+`record` is the only way an audit changes the repo. It sets `lastReview` and, when approved, the pin (or adds `{"source": ...}` on a first audit); checks that the approved commit is on the upstream `track` branch; refuses any change beyond that; validates; and commits with a `Lockfile-Audit: <repo>` trailer. `verify` re-checks every commit carrying that trailer. These rules catch mistakes. They do not stop a compromised audit task, which has push access anyway; `git log` and `git revert` are the backstop.
 
 ## watch.json
 
@@ -57,9 +67,15 @@ To start watching a package, add an entry without `lastReview`. The next run doe
 
 pi-lockfile itself is pinned in `base.json` but not watched: I bump it by hand.
 
-## How the weekly audit decides
+## When audits run
 
-For each watched package whose `track` branch has moved past both its pin and `lastReview.commit`, the audit reviews the change with the oss-audit skill and then decides:
+`check.yml` runs every Sunday and whenever `watch.json` changes on `main` (so adding a package starts its first audit). It runs `check` and, only if something is pending, starts the audit task with the list, using the `CC_ROUTINE_TOKEN` secret. Weeks with no upstream changes cost nothing.
+
+`verify.yml` runs on every push to `main`: the CLI's tests, `validate`, and `verify` over the pushed commits. A failure means a bad audit commit is already on `main`; revert it.
+
+## How the audit decides
+
+For each pending package, the audit reviews base..tip with the oss-audit skill and then decides:
 
 | Verdict | Meaning | Pin |
 |---|---|---|
@@ -69,4 +85,4 @@ For each watched package whose `track` branch has moved past both its pin and `l
 
 Each audit commit names the package, the commit range and the verdict, so `git log` is the ledger and `git revert` undoes an approval. The report for every verdict is in the [pi-lockfiles audit reports](https://claude.ai/artifact/8sTDQGcPfi8hSySMYNn5Rt) doc.
 
-To approve an escalated commit after reviewing it, move the pin in the lockfile and set `lastReview.verdict` to `approved` by hand.
+To approve an escalated commit after reviewing it, run `record` with `--verdict approved` for that commit (or move the pin and set `lastReview.verdict` by hand).

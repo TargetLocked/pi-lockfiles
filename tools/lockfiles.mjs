@@ -1,0 +1,477 @@
+#!/usr/bin/env node
+/**
+ * Deterministic helpers for this repo, used by the GitHub Actions and by the audit task.
+ *
+ *   check     which watched packages have upstream commits that were never reviewed
+ *   record    write one review result (lastReview, and the pin if approved), validate, verify, commit
+ *   validate  check every lockfile with pi-lockfile's own parser, at the commit base.json pins
+ *   verify    check that audit commits in a range changed only what an audit may change
+ *
+ * Plain JavaScript (Node 20+), no dependencies.
+ */
+
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const ROOT = process.env.LOCKFILES_ROOT ? resolve(process.env.LOCKFILES_ROOT) : resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const REPO_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/[A-Za-z0-9_.-]+){2,}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const VERDICTS = ["approved", "escalated", "rejected"];
+const TRAILER = "Lockfile-Audit";
+const WATCH = "watch.json";
+const SELF_IDENTITY = "github.com/TargetLocked/pi-lockfile";
+
+// ---------- formats ----------
+
+export function parseWatch(doc) {
+	const errors = [];
+	if (!isObject(doc) || doc.watchVersion !== 1 || !Array.isArray(doc.packages)) {
+		throw new Error(`${WATCH}: expected {"watchVersion": 1, "packages": [...]}`);
+	}
+	for (const key of Object.keys(doc)) if (!["watchVersion", "packages", "note"].includes(key)) errors.push(`unknown key "${key}"`);
+	const seen = new Set();
+	doc.packages.forEach((p, i) => {
+		const at = `packages[${i}]`;
+		if (!isObject(p)) return errors.push(`${at}: not an object`);
+		for (const key of Object.keys(p)) {
+			if (!["repo", "track", "lockfiles", "note", "lastReview"].includes(key)) errors.push(`${at}: unknown key "${key}"`);
+		}
+		if (typeof p.repo !== "string" || !REPO_RE.test(p.repo)) errors.push(`${at}: "repo" must look like github.com/owner/repo`);
+		else if (seen.has(p.repo)) errors.push(`${at}: ${p.repo} is listed twice`);
+		else seen.add(p.repo);
+		if (p.repo === SELF_IDENTITY) errors.push(`${at}: pi-lockfile itself is bumped by hand, not watched`);
+		if (typeof p.track !== "string" || !/^[A-Za-z0-9._/-]+$/.test(p.track)) errors.push(`${at}: "track" must be a branch name`);
+		if (!Array.isArray(p.lockfiles) || p.lockfiles.length === 0 || !p.lockfiles.every(isLockfileName)) {
+			errors.push(`${at}: "lockfiles" must list lockfile names such as "base.json"`);
+		}
+		if (p.note !== undefined && typeof p.note !== "string") errors.push(`${at}: "note" must be a string`);
+		if (p.lastReview !== undefined) {
+			const problem = lastReviewProblem(p.lastReview);
+			if (problem) errors.push(`${at}.lastReview: ${problem}`);
+		}
+	});
+	if (errors.length) throw new Error(`${WATCH}: invalid\n  - ${errors.join("\n  - ")}`);
+	return doc;
+}
+
+function lastReviewProblem(r) {
+	if (!isObject(r)) return "not an object";
+	const keys = Object.keys(r).sort().join(",");
+	if (keys !== "base,commit,date,verdict") return `must have exactly base, commit, date, verdict (has ${keys})`;
+	if (!SHA_RE.test(r.commit)) return "commit must be a full commit id";
+	if (r.base !== null && !SHA_RE.test(r.base)) return "base must be a full commit id or null";
+	if (!VERDICTS.includes(r.verdict)) return `verdict must be one of ${VERDICTS.join(", ")}`;
+	if (!DATE_RE.test(r.date)) return "date must be YYYY-MM-DD";
+	return undefined;
+}
+
+function isLockfileName(name) {
+	return typeof name === "string" && /^[A-Za-z0-9._-]+\.json$/.test(name) && name !== WATCH && !name.startsWith("package");
+}
+
+/** `git:<identity>@<ref>` → identity and ref; anything else → undefined. */
+export function parseSource(source) {
+	if (typeof source !== "string") return undefined;
+	const m = source.match(/^git:([^@\s]+)(?:@(\S+))?$/);
+	if (!m) return undefined;
+	const slash = m[1].indexOf("/");
+	return { identity: m[1].slice(0, slash).toLowerCase() + m[1].slice(slash), ref: m[2] };
+}
+
+export function findEntry(lockfile, identity) {
+	const packages = Array.isArray(lockfile?.packages) ? lockfile.packages : [];
+	const index = packages.findIndex((e) => parseSource(e?.source)?.identity === identity);
+	return index < 0 ? undefined : { index, entry: packages[index], ref: parseSource(packages[index].source).ref };
+}
+
+// ---------- the change rules ----------
+
+/**
+ * What one audit of `identity` may change: its `lastReview` in watch.json and, when
+ * approved, the commit in its `source` in each of its lockfiles (or a new `{source}` entry
+ * on a first audit). Nothing else, in no other file. Returns a list of violations.
+ */
+export function changeViolations(identity, before, after, changedPaths) {
+	const v = [];
+	let watchBefore;
+	let watchAfter;
+	try {
+		watchBefore = parseWatch(before[WATCH]);
+		watchAfter = parseWatch(after[WATCH]);
+	} catch (err) {
+		return [err.message];
+	}
+	const pkgBefore = watchBefore.packages.find((p) => p.repo === identity);
+	if (!pkgBefore) return [`${identity} is not in ${WATCH}`];
+	const allowed = new Set([WATCH, ...pkgBefore.lockfiles]);
+	for (const p of changedPaths) if (!allowed.has(p)) v.push(`${p} changed, but an audit of ${identity} may only change ${[...allowed].join(", ")}`);
+
+	// watch.json: only this package's lastReview.
+	if (stable(omit(watchBefore, "packages")) !== stable(omit(watchAfter, "packages"))) v.push(`${WATCH}: top-level fields changed`);
+	if (watchBefore.packages.length !== watchAfter.packages.length) v.push(`${WATCH}: packages were added or removed`);
+	watchBefore.packages.forEach((p, i) => {
+		const q = watchAfter.packages[i];
+		if (!q) return;
+		if (p.repo !== identity) {
+			if (stable(p) !== stable(q)) v.push(`${WATCH}: ${p.repo} changed, but this audit is for ${identity}`);
+		} else if (stable(omit(p, "lastReview")) !== stable(omit(q, "lastReview"))) {
+			v.push(`${WATCH}: ${identity} changed outside lastReview`);
+		}
+	});
+	const review = watchAfter.packages.find((p) => p.repo === identity)?.lastReview;
+	if (!review) return [...v, `${WATCH}: ${identity} has no lastReview after the audit`];
+	if (stable(review) === stable(pkgBefore.lastReview)) v.push(`${WATCH}: lastReview of ${identity} did not change`);
+
+	const firstLockfile = pkgBefore.lockfiles[0];
+	const basePin = findEntry(before[firstLockfile], identity)?.ref ?? null;
+	if (review.base !== basePin) v.push(`${WATCH}: lastReview.base is ${review.base}, but the pin before the audit was ${basePin}`);
+
+	// Lockfiles: only this package's source, only to the reviewed commit, only if approved.
+	const expected = `git:${identity}@${review.commit}`;
+	for (const name of pkgBefore.lockfiles) {
+		const b = before[name];
+		const a = after[name];
+		if (b === undefined && a === undefined) continue;
+		if (!isObject(a) || !Array.isArray(a.packages)) {
+			v.push(`${name}: missing or not a lockfile after the audit`);
+			continue;
+		}
+		const bp = isObject(b) && Array.isArray(b.packages) ? b.packages : [];
+		if (isObject(b) && stable(omit(b, "packages")) !== stable(omit(a, "packages"))) v.push(`${name}: top-level fields changed`);
+		const hadEntry = findEntry(b, identity) !== undefined;
+		const extra = a.packages.length - bp.length;
+		if (extra !== 0 && !(extra === 1 && !hadEntry)) v.push(`${name}: entries were added or removed`);
+		bp.forEach((e, i) => {
+			const f = a.packages[i];
+			if (parseSource(e?.source)?.identity !== identity) {
+				if (stable(e) !== stable(f)) v.push(`${name}: entry ${e?.source ?? i} changed, but this audit is for ${identity}`);
+				return;
+			}
+			if (stable(omit(e, "source")) !== stable(omit(f ?? {}, "source"))) v.push(`${name}: ${identity} changed outside "source"`);
+			if (f?.source !== e.source) {
+				if (review.verdict !== "approved") v.push(`${name}: pin moved although the verdict is ${review.verdict}`);
+				if (f?.source !== expected) v.push(`${name}: pin is ${f?.source}, expected ${expected}`);
+			}
+		});
+		if (extra === 1 && !hadEntry) {
+			const added = a.packages[a.packages.length - 1];
+			if (review.verdict !== "approved") v.push(`${name}: entry added although the verdict is ${review.verdict}`);
+			if (stable(added) !== stable({ source: expected })) v.push(`${name}: new entry must be exactly {"source": "${expected}"}`);
+		}
+		if (review.verdict === "approved" && findEntry(a, identity)?.entry.source !== expected) {
+			v.push(`${name}: approved, but ${identity} is not pinned to ${review.commit}`);
+		}
+	}
+	return v;
+}
+
+// ---------- commands ----------
+
+function lsRemote(url, ref) {
+	const out = git(["ls-remote", "--", url, ref], { timeout: 60_000 });
+	const line = out.split("\n").find((l) => l.endsWith(`\t${ref}`));
+	if (!line) throw new Error(`${url} has no ${ref}`);
+	return line.split("\t")[0];
+}
+
+export function check() {
+	const watch = parseWatch(readJson(WATCH));
+	const result = { pending: [], current: [], errors: [] };
+	for (const p of watch.packages) {
+		try {
+			const tip = lsRemote(`https://${p.repo}`, `refs/heads/${p.track}`);
+			const pins = p.lockfiles.map((f) => findEntry(readJson(f, true), p.repo)?.ref ?? null);
+			const base = pins[0];
+			const pinnedEverywhere = pins.every((r) => r === tip);
+			const reviewed = p.lastReview?.commit === tip;
+			const item = { repo: p.repo, track: p.track, lockfiles: p.lockfiles, base, tip, firstAudit: base === null };
+			if (pinnedEverywhere || reviewed) result.current.push({ ...item, reason: reviewed && !pinnedEverywhere ? `tip already reviewed: ${p.lastReview.verdict}` : "pinned at tip" });
+			else result.pending.push(item);
+		} catch (err) {
+			result.errors.push({ repo: p.repo, error: err.message });
+		}
+	}
+	return result;
+}
+
+export function record({ repo, commit, verdict, reason, report, date, offline, skipValidate, noCommit }) {
+	if (!SHA_RE.test(commit ?? "")) throw new Error("--commit must be a full commit id");
+	if (!VERDICTS.includes(verdict)) throw new Error(`--verdict must be one of ${VERDICTS.join(", ")}`);
+	if (!reason) throw new Error("--reason is required: one line on why");
+	const dirty = git(["status", "--porcelain"]).trim();
+	if (dirty) throw new Error(`working tree is not clean:\n${dirty}`);
+
+	const watch = parseWatch(readJson(WATCH));
+	const pkg = watch.packages.find((p) => p.repo === repo);
+	if (!pkg) throw new Error(`${repo} is not in ${WATCH}`);
+	const before = snapshot(pkg.lockfiles, (f) => readJson(f, true));
+	const after = structuredClone(before);
+	const base = findEntry(before[pkg.lockfiles[0]], repo)?.ref ?? null;
+	const reviewDate = date ?? new Date().toISOString().slice(0, 10);
+
+	after[WATCH].packages.find((p) => p.repo === repo).lastReview = { commit, base, verdict, date: reviewDate };
+	if (verdict === "approved") {
+		if (!offline) assertOnBranch(repo, pkg.track, commit);
+		for (const f of pkg.lockfiles) {
+			const doc = after[f] ?? { lockfileVersion: 1, packages: [] };
+			const hit = findEntry(doc, repo);
+			if (hit) doc.packages[hit.index].source = `git:${repo}@${commit}`;
+			else doc.packages.push({ source: `git:${repo}@${commit}` });
+			after[f] = doc;
+		}
+	}
+	const changed = Object.keys(after).filter((f) => stable(after[f]) !== stable(before[f]));
+	const violations = changeViolations(repo, before, after, changed);
+	if (violations.length) throw new Error(`refusing to record:\n  - ${violations.join("\n  - ")}`);
+
+	for (const f of changed) writeFileSync(join(ROOT, f), `${JSON.stringify(after[f], null, 2)}\n`);
+	try {
+		if (!skipValidate) validate();
+	} catch (err) {
+		git(["checkout", "--", ...changed]);
+		throw err;
+	}
+	const [, ownerRepo] = repo.match(/^[^/]+\/(.+)$/);
+	const subject = `${ownerRepo}: ${base ? base.slice(0, 7) : "new"}..${commit.slice(0, 7)} ${verdict}`;
+	const body = [reason, report ? `Report: ${report}` : undefined].filter(Boolean).join("\n");
+	if (noCommit) return { subject, changed };
+	git(["add", "--", ...changed]);
+	git(["commit", "-q", "-m", subject, "-m", body, "-m", `${TRAILER}: ${repo}`]);
+	return { subject, changed, commit: git(["rev-parse", "HEAD"]).trim() };
+}
+
+/** The reviewed commit must be on the tracked branch upstream, not just any object. */
+function assertOnBranch(repo, track, commit) {
+	const parent = mkdtempSync(join(tmpdir(), "lockfiles-anc-"));
+	const dir = join(parent, "repo.git");
+	try {
+		// A clone takes the remote's object format (SHA-1 or SHA-256); commits only, no trees.
+		git(["clone", "-q", "--bare", "--filter=tree:0", "--single-branch", "--branch", track, "--no-tags", `https://${repo}`, dir], { timeout: 300_000 });
+		try {
+			git(["-C", dir, "merge-base", "--is-ancestor", commit, "HEAD"]);
+		} catch {
+			throw new Error(`${commit} is not on ${repo} ${track}`);
+		}
+	} finally {
+		rmSync(parent, { recursive: true, force: true });
+	}
+}
+
+/** Run pi-lockfile's validator, at the commit base.json pins, on every lockfile and base + each other. */
+export function validate() {
+	const lockfiles = listLockfiles();
+	const validator = validatorCheckout();
+	const nodeArgs = nodeNeedsStripFlag() ? ["--experimental-strip-types", "--no-warnings"] : [];
+	const runs = lockfiles.map((f) => [f]);
+	if (lockfiles.includes("base.json")) for (const f of lockfiles) if (f !== "base.json") runs.push(["base.json", f]);
+	for (const files of runs) {
+		try {
+			execFileSync(process.execPath, [...nodeArgs, join(validator, "src", "cli.ts"), "validate", ...files], { cwd: ROOT, stdio: "pipe", encoding: "utf-8" });
+		} catch (err) {
+			throw new Error(`validate ${files.join(" ")} failed:\n${(err.stderr || err.stdout || err.message).trim()}`);
+		}
+	}
+	return runs;
+}
+
+function validatorCheckout() {
+	if (process.env.PI_LOCKFILE_DIR) return resolve(process.env.PI_LOCKFILE_DIR);
+	const pin = findEntry(readJson("base.json"), SELF_IDENTITY)?.ref;
+	if (!pin || !SHA_RE.test(pin)) throw new Error(`base.json does not pin ${SELF_IDENTITY}; set PI_LOCKFILE_DIR`);
+	const dir = join(ROOT, ".cache", "pi-lockfile");
+	let head;
+	try {
+		head = git(["-C", dir, "rev-parse", "HEAD"]).trim();
+	} catch {}
+	if (head !== pin) {
+		rmSync(dir, { recursive: true, force: true });
+		mkdirSync(dir, { recursive: true });
+		git(["-C", dir, "init", "-q", `--object-format=${pin.length === 64 ? "sha256" : "sha1"}`]);
+		git(["-C", dir, "fetch", "-q", "--depth", "1", `https://${SELF_IDENTITY}`, pin], { timeout: 300_000 });
+		git(["-C", dir, "checkout", "-q", "--detach", "FETCH_HEAD"]);
+	}
+	return dir;
+}
+
+function nodeNeedsStripFlag() {
+	const [maj, min] = process.versions.node.split(".").map(Number);
+	if (maj > 23 || (maj === 23 && min >= 6) || (maj === 22 && min >= 18)) return false;
+	if ((maj === 22 && min >= 6) || maj === 23) return true;
+	throw new Error(`Node ${process.versions.node} cannot run pi-lockfile's validator; use Node 22.18 or later`);
+}
+
+/** Check every commit in from..to that carries the Lockfile-Audit trailer. */
+export function verify(from, to = "HEAD") {
+	const range = !from || /^0+$/.test(from) ? [to] : [`${from}..${to}`];
+	const commits = git(["rev-list", "--reverse", ...range]).split("\n").filter(Boolean);
+	const report = [];
+	for (const c of commits) {
+		const identity = git(["log", "-1", `--format=%(trailers:key=${TRAILER},valueonly)`, c]).trim();
+		if (!identity) continue;
+		const parents = git(["rev-list", "--parents", "-n", "1", c]).trim().split(" ").slice(1);
+		if (parents.length !== 1) {
+			report.push({ commit: c, identity, violations: ["audit commits must have exactly one parent"] });
+			continue;
+		}
+		const changed = git(["diff-tree", "--no-commit-id", "--name-only", "-r", parents[0], c]).split("\n").filter(Boolean);
+		const files = [...new Set([WATCH, ...changed.filter((f) => f.endsWith(".json"))])];
+		const at = (rev) => Object.fromEntries(files.map((f) => [f, showJson(rev, f)]));
+		const before = at(parents[0]);
+		// Lockfiles the package names, even unchanged ones, so the "approved means pinned" rule sees them.
+		try {
+			for (const f of parseWatch(before[WATCH]).packages.find((p) => p.repo === identity)?.lockfiles ?? []) {
+				if (!(f in before)) before[f] = showJson(parents[0], f);
+			}
+		} catch {}
+		const after = Object.fromEntries(Object.keys(before).map((f) => [f, showJson(c, f)]));
+		report.push({ commit: c, identity, violations: changeViolations(identity, before, after, changed) });
+	}
+	return report;
+}
+
+// ---------- helpers ----------
+
+function git(args, opts = {}) {
+	return execFileSync("git", args, { cwd: ROOT, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: opts.timeout ?? 120_000 });
+}
+
+function showJson(rev, file) {
+	try {
+		return JSON.parse(git(["show", `${rev}:${file}`]));
+	} catch {
+		return undefined;
+	}
+}
+
+function readJson(file, optional = false) {
+	const p = join(ROOT, file);
+	if (!existsSync(p)) {
+		if (optional) return undefined;
+		throw new Error(`${file} not found`);
+	}
+	return JSON.parse(readFileSync(p, "utf-8"));
+}
+
+function snapshot(lockfiles, read) {
+	return Object.fromEntries([[WATCH, read(WATCH)], ...lockfiles.map((f) => [f, read(f)])]);
+}
+
+export function listLockfiles() {
+	return readdirSync(ROOT).filter(isLockfileName).sort((a, b) => (a === "base.json" ? -1 : b === "base.json" ? 1 : a.localeCompare(b)));
+}
+
+function isObject(v) {
+	return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function omit(obj, key) {
+	if (!isObject(obj)) return obj;
+	const { [key]: _, ...rest } = obj;
+	return rest;
+}
+
+/** JSON with sorted keys, for comparisons that ignore key order. */
+export function stable(v) {
+	if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
+	if (isObject(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(",")}}`;
+	return JSON.stringify(v ?? null);
+}
+
+// ---------- CLI ----------
+
+function parseFlags(args) {
+	const flags = {};
+	const rest = [];
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (!a.startsWith("--")) rest.push(a);
+		else if (["--offline", "--skip-validate", "--no-commit", "--github-output", "--json"].includes(a)) flags[camel(a.slice(2))] = true;
+		else flags[camel(a.slice(2))] = args[++i];
+	}
+	return { flags, rest };
+}
+
+function camel(s) {
+	return s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+}
+
+function writeGithubOutput(name, value) {
+	const file = process.env.GITHUB_OUTPUT;
+	if (!file) return;
+	const delim = `EOF_${Math.random().toString(36).slice(2)}`;
+	writeFileSync(file, `${name}<<${delim}\n${value}\n${delim}\n`, { flag: "a" });
+}
+
+export function firePayload(result) {
+	return [
+		"Pending updates found by `node tools/lockfiles.mjs check` in TargetLocked/pi-lockfiles.",
+		"Audit exactly these, base..tip (base null means a first audit of the whole package):",
+		"",
+		"```json",
+		JSON.stringify(result.pending, null, 2),
+		"```",
+	].join("\n");
+}
+
+async function main(argv) {
+	const [command, ...args] = argv;
+	const { flags, rest } = parseFlags(args);
+	switch (command) {
+		case "check": {
+			const result = check();
+			if (flags.githubOutput) {
+				writeGithubOutput("pending", String(result.pending.length));
+				writeGithubOutput("payload", firePayload(result));
+			}
+			console.log(JSON.stringify(result, null, 2));
+			return result.errors.length ? 2 : 0;
+		}
+		case "record": {
+			const r = record({ ...flags });
+			console.log(r.commit ? `committed ${r.commit.slice(0, 12)} ${r.subject}` : `would commit: ${r.subject} (${r.changed.join(", ")})`);
+			return 0;
+		}
+		case "validate": {
+			const runs = validate();
+			for (const files of runs) console.log(`ok  ${files.join(" + ")}`);
+			return 0;
+		}
+		case "verify": {
+			const report = verify(rest[0], rest[1]);
+			let bad = 0;
+			for (const r of report) {
+				if (r.violations.length) {
+					bad++;
+					console.log(`FAIL ${r.commit.slice(0, 12)} ${r.identity}\n  - ${r.violations.join("\n  - ")}`);
+				} else console.log(`ok   ${r.commit.slice(0, 12)} ${r.identity}`);
+			}
+			if (report.length === 0) console.log("no audit commits in range");
+			return bad ? 1 : 0;
+		}
+		default:
+			console.error(
+				[
+					"usage:",
+					"  node tools/lockfiles.mjs check [--github-output]",
+					"  node tools/lockfiles.mjs record --repo HOST/OWNER/REPO --commit SHA --verdict approved|escalated|rejected --reason TEXT [--report URL] [--offline] [--no-commit]",
+					"  node tools/lockfiles.mjs validate",
+					"  node tools/lockfiles.mjs verify FROM [TO]",
+				].join("\n"),
+			);
+			return 64;
+	}
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	main(process.argv.slice(2)).then(
+		(code) => process.exit(code),
+		(err) => {
+			console.error(err.message);
+			process.exit(1);
+		},
+	);
+}
