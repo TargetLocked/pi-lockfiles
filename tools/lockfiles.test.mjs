@@ -22,13 +22,14 @@ const git = (...args) => execFileSync("git", args, { cwd: repoDir, env, encoding
 const write = (f, v) => writeFileSync(join(repoDir, f), typeof v === "string" ? v : `${JSON.stringify(v, null, 2)}\n`);
 const read = (f) => JSON.parse(readFileSync(join(repoDir, f), "utf-8"));
 
-const watch = (lastReview) => ({
+const watch = () => ({
 	watchVersion: 1,
 	packages: [
-		{ repo: PKG, track: "main", lockfiles: ["base.json"], ...(lastReview ? { lastReview } : {}) },
+		{ repo: PKG, track: "main", lockfiles: ["base.json"] },
 		{ repo: OTHER, track: "main", lockfiles: ["base.json"] },
 	],
 });
+const reviews = (entries) => ({ reviewsVersion: 1, reviews: entries });
 const lock = (...packages) => ({ lockfileVersion: 1, packages });
 
 before(() => {
@@ -42,32 +43,37 @@ before(() => {
 after(() => rmSync(repoDir, { recursive: true, force: true }));
 
 describe("changeViolations", () => {
-	const review = (commit, verdict, base = null) => ({ commit, base, verdict, date: "2026-12-16" });
+	const review = (commit, verdict, base = null) => reviews({ [PKG]: { commit, base, verdict, date: "2026-12-16" } });
 	const beforeFiles = { "watch.json": watch(), "base.json": lock({ source: `git:${OTHER}@${A}` }) };
+	const W = { "watch.json": watch() };
 
 	it("accepts a first approval that adds exactly {source}", () => {
-		const after = { "watch.json": watch(review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}` }) };
-		assert.deepEqual(changeViolations(PKG, beforeFiles, after, ["watch.json", "base.json"]), []);
+		const after = { ...W, "reviews.json": (review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}` }) };
+		assert.deepEqual(changeViolations(PKG, beforeFiles, after, ["reviews.json", "base.json"]), []);
 	});
 	it("rejects a pin moved without approval, to another commit, or for another package", () => {
-		const escalatedButPinned = { "watch.json": watch(review(B, "escalated")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}` }) };
-		assert.match(changeViolations(PKG, beforeFiles, escalatedButPinned, ["watch.json", "base.json"]).join("\n"), /verdict is escalated/);
-		const wrongCommit = { "watch.json": watch(review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${C}` }) };
-		assert.match(changeViolations(PKG, beforeFiles, wrongCommit, ["watch.json", "base.json"]).join("\n"), /must be exactly/);
-		const otherMoved = { "watch.json": watch(review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${C}` }, { source: `git:${PKG}@${B}` }) };
-		assert.match(changeViolations(PKG, beforeFiles, otherMoved, ["watch.json", "base.json"]).join("\n"), /changed, but this audit is for/);
+		const escalatedButPinned = { ...W, "reviews.json": (review(B, "escalated")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}` }) };
+		assert.match(changeViolations(PKG, beforeFiles, escalatedButPinned, ["reviews.json", "base.json"]).join("\n"), /verdict is escalated/);
+		const wrongCommit = { ...W, "reviews.json": (review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${C}` }) };
+		assert.match(changeViolations(PKG, beforeFiles, wrongCommit, ["reviews.json", "base.json"]).join("\n"), /must be exactly/);
+		const otherMoved = { ...W, "reviews.json": (review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${C}` }, { source: `git:${PKG}@${B}` }) };
+		assert.match(changeViolations(PKG, beforeFiles, otherMoved, ["reviews.json", "base.json"]).join("\n"), /changed, but this audit is for/);
 	});
 	it("rejects other files, unwatched entries and extra fields", () => {
-		const after = { "watch.json": watch(review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}`, allowBuilds: ["x"] }) };
-		const v = changeViolations(PKG, beforeFiles, after, ["watch.json", "base.json", "README.md"]).join("\n");
+		const after = { ...W, "reviews.json": (review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}`, allowBuilds: ["x"] }) };
+		const v = changeViolations(PKG, beforeFiles, after, ["reviews.json", "base.json", "README.md"]).join("\n");
 		assert.match(v, /README.md changed/);
 		assert.match(v, /must be exactly/);
-		const unwatched = { "watch.json": watch(review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}` }, { source: `git:github.com/evil/x@${C}` }) };
-		assert.match(changeViolations(PKG, beforeFiles, unwatched, ["watch.json", "base.json"]).join("\n"), /added or removed/);
+		const unwatched = { ...W, "reviews.json": (review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}` }, { source: `git:github.com/evil/x@${C}` }) };
+		assert.match(changeViolations(PKG, beforeFiles, unwatched, ["reviews.json", "base.json"]).join("\n"), /added or removed/);
 	});
-	it("rejects a lastReview.base that is not the old pin", () => {
-		const after = { "watch.json": watch(review(B, "escalated", C)), "base.json": beforeFiles["base.json"] };
-		assert.match(changeViolations(PKG, beforeFiles, after, ["watch.json"]).join("\n"), /lastReview.base/);
+	it("rejects any change to watch.json", () => {
+		const after = { "watch.json": { ...watch(), note: "x" }, ...{ "reviews.json": review(B, "escalated") }, "base.json": beforeFiles["base.json"] };
+		assert.match(changeViolations(PKG, beforeFiles, after, ["watch.json", "reviews.json"]).join("\n"), /watch.json changed/);
+	});
+	it("rejects a review base that is not the old pin", () => {
+		const after = { ...W, "reviews.json": (review(B, "escalated", C)), "base.json": beforeFiles["base.json"] };
+		assert.match(changeViolations(PKG, beforeFiles, after, ["reviews.json"]).join("\n"), /base is/);
 	});
 });
 
@@ -79,7 +85,8 @@ describe("record and verify", () => {
 		assert.equal(read("base.json").packages[0].skills.length, 0, "other entry untouched");
 		record({ repo: PKG, commit: C, verdict: "escalated", reason: "new network host", offline: true, skipValidate: true, date: "2026-12-17" });
 		assert.equal(read("base.json").packages[1].source, `git:${PKG}@${B}`, "escalation leaves the pin");
-		assert.deepEqual(read("watch.json").packages[0].lastReview, { commit: C, base: B, verdict: "escalated", date: "2026-12-17" });
+		assert.deepEqual(read("reviews.json").reviews[PKG], { commit: C, base: B, verdict: "escalated", date: "2026-12-17" });
+		assert.deepEqual(read("watch.json"), watch(), "watch.json untouched");
 		assert.match(git("log", "-1", "--format=%s%n%b"), /acme\/pi-tools: bbbbbbb..ccccccc escalated[\s\S]*Lockfile-Audit: github.com\/acme\/pi-tools/);
 		const report = verify(start, "HEAD");
 		assert.equal(report.length, 2);
@@ -90,9 +97,9 @@ describe("record and verify", () => {
 		const b = read("base.json");
 		b.packages[0].source = `git:${OTHER}@${C}`;
 		write("base.json", b);
-		const w = read("watch.json");
-		w.packages[0].lastReview = { commit: A, base: B, verdict: "approved", date: "2026-12-18" };
-		write("watch.json", w);
+		const rev = read("reviews.json");
+		rev.reviews[PKG] = { commit: A, base: B, verdict: "approved", date: "2026-12-18" };
+		write("reviews.json", rev);
 		git("commit", "-q", "-am", "sneaky", "-m", `Lockfile-Audit: ${PKG}`);
 		const [r] = verify(start, "HEAD");
 		assert.ok(r.violations.length > 0);
