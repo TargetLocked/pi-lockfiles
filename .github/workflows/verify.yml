@@ -1,6 +1,6 @@
-# On every push to main: lockfiles still parse the way clients read them, and every
+# The required check that gates audit pull requests (ruleset on main), and a second look
+# at every push to main: lockfiles still parse the way clients read them, and every
 # audit commit (Lockfile-Audit trailer) changed only what an audit may change.
-# A failure here means a bad audit commit is already on main: revert it.
 name: verify
 
 on:

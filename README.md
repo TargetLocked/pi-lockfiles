@@ -75,7 +75,15 @@ Written only by `record`: the last reviewed commit of each package and its verdi
 
 `check.yml` runs every Sunday and whenever `watch.json` changes on `main` (so adding a package starts its first audit). Audit commits never touch `watch.json`, so they don't start a check. It runs `check` and, only if something is pending, starts the audit task with the list, using the `CC_ROUTINE_TOKEN` secret. Weeks with no upstream changes cost nothing.
 
-`verify.yml` runs on every push to `main`: the CLI's tests, `validate`, and `verify` over the pushed commits. A failure means a bad audit commit is already on `main`; revert it.
+## How audit results reach main
+
+The audit never pushes to `main`. Each run puts its `record` commits on a branch `audit/<date>-<time>`, opens one pull request and turns on auto-merge (rebase, so each commit keeps its `Lockfile-Audit` trailer). A ruleset on `main` requires a pull request and the `verify` check, so the PR merges only if:
+
+- the CLI's tests pass,
+- `validate` passes, and
+- `verify` finds that every audit commit changed only that package's entry in `reviews.json` and its lockfile pins.
+
+`verify.yml` also runs on every push to `main`. My own direct pushes bypass the ruleset, so this is where a mistake of mine shows up. Pull requests can only be opened by collaborators.
 
 ## How the audit decides
 
@@ -83,7 +91,7 @@ For each pending package, the audit reviews base..tip with the oss-audit skill a
 
 | Verdict | Meaning | Pin |
 |---|---|---|
-| approved | Confident the change is safe for an end user | Moved to the new commit, committed straight to `main` |
+| approved | Confident the change is safe for an end user | Moved to the new commit, merged through the audit PR |
 | escalated | Anything it could not clear with confidence, including any need for install scripts (`allowBuilds`) | Unchanged; push notification |
 | rejected | Clearly unsafe | Unchanged; push notification |
 
