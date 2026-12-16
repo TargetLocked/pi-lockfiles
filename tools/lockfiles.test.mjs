@@ -105,6 +105,15 @@ describe("record and verify", () => {
 		assert.ok(r.violations.length > 0);
 		git("reset", "-q", "--hard", start);
 	});
+	it("with auditOnly, refuses commits that are not audit commits", () => {
+		const start = git("rev-parse", "HEAD");
+		write("README.md", "changed\n");
+		git("commit", "-q", "-am", "not an audit");
+		const report = verify(start, "HEAD", { auditOnly: true });
+		assert.match(report[0].violations.join(), /not an audit commit/);
+		assert.deepEqual(verify(start, "HEAD"), [], "without auditOnly it is ignored");
+		git("reset", "-q", "--hard", start);
+	});
 	it("refuses to record into a dirty tree or for an unwatched package", () => {
 		assert.throws(() => record({ repo: "github.com/x/y", commit: A, verdict: "approved", reason: "r", offline: true, skipValidate: true }), /not in watch.json/);
 		write("README.md", "changed\n");

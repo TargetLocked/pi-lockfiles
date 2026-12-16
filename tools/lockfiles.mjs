@@ -326,14 +326,20 @@ function nodeNeedsStripFlag() {
 	throw new Error(`Node ${process.versions.node} cannot run pi-lockfile's validator; use Node 22.18 or later`);
 }
 
-/** Check every commit in from..to that carries the Lockfile-Audit trailer. */
-export function verify(from, to = "HEAD") {
+/**
+ * Check every commit in from..to that carries the Lockfile-Audit trailer. With
+ * auditOnly, every commit must be an audit commit (how audit pull requests are merged).
+ */
+export function verify(from, to = "HEAD", { auditOnly = false } = {}) {
 	const range = !from || /^0+$/.test(from) ? [to] : [`${from}..${to}`];
 	const commits = git(["rev-list", "--reverse", ...range]).split("\n").filter(Boolean);
 	const report = [];
 	for (const c of commits) {
 		const identity = git(["log", "-1", `--format=%(trailers:key=${TRAILER},valueonly)`, c]).trim();
-		if (!identity) continue;
+		if (!identity) {
+			if (auditOnly) report.push({ commit: c, identity: "(none)", violations: [`not an audit commit (no ${TRAILER} trailer)`] });
+			continue;
+		}
 		const parents = git(["rev-list", "--parents", "-n", "1", c]).trim().split(" ").slice(1);
 		if (parents.length !== 1) {
 			report.push({ commit: c, identity, violations: ["audit commits must have exactly one parent"] });
@@ -411,7 +417,7 @@ function parseFlags(args) {
 	for (let i = 0; i < args.length; i++) {
 		const a = args[i];
 		if (!a.startsWith("--")) rest.push(a);
-		else if (["--offline", "--skip-validate", "--no-commit", "--github-output", "--json"].includes(a)) flags[camel(a.slice(2))] = true;
+		else if (["--offline", "--skip-validate", "--no-commit", "--github-output", "--json", "--audit-only"].includes(a)) flags[camel(a.slice(2))] = true;
 		else flags[camel(a.slice(2))] = args[++i];
 	}
 	return { flags, rest };
@@ -463,7 +469,7 @@ async function main(argv) {
 			return 0;
 		}
 		case "verify": {
-			const report = verify(rest[0], rest[1]);
+			const report = verify(rest[0], rest[1], { auditOnly: flags.auditOnly });
 			let bad = 0;
 			for (const r of report) {
 				if (r.violations.length) {
@@ -471,7 +477,10 @@ async function main(argv) {
 					console.log(`FAIL ${r.commit.slice(0, 12)} ${r.identity}\n  - ${r.violations.join("\n  - ")}`);
 				} else console.log(`ok   ${r.commit.slice(0, 12)} ${r.identity}`);
 			}
-			if (report.length === 0) console.log("no audit commits in range");
+			if (report.length === 0) {
+				console.log("no audit commits in range");
+				if (flags.auditOnly) return 1;
+			}
 			return bad ? 1 : 0;
 		}
 		default:
@@ -481,7 +490,7 @@ async function main(argv) {
 					"  node tools/lockfiles.mjs check [--github-output]",
 					"  node tools/lockfiles.mjs record --repo HOST/OWNER/REPO --commit SHA --verdict approved|escalated|rejected --reason TEXT [--report URL] [--offline] [--no-commit]",
 					"  node tools/lockfiles.mjs validate",
-					"  node tools/lockfiles.mjs verify FROM [TO]",
+					"  node tools/lockfiles.mjs verify FROM [TO] [--audit-only]",
 				].join("\n"),
 			);
 			return 64;

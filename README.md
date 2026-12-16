@@ -77,13 +77,16 @@ Written only by `record`: the last reviewed commit of each package and its verdi
 
 ## How audit results reach main
 
-The audit never pushes to `main`. Each run puts its `record` commits on a branch `audit/<date>-<time>`, opens one pull request and turns on auto-merge (rebase, so each commit keeps its `Lockfile-Audit` trailer). A ruleset on `main` requires a pull request and the `verify` check, so the PR merges only if:
+The audit never pushes to `main`. Each run puts its `record` commits on a branch `audit/<date>-<time>` and opens one pull request. A ruleset on `main` requires a pull request and the `verify` check.
 
-- the CLI's tests pass,
-- `validate` passes, and
-- `verify` finds that every audit commit changed only that package's entry in `reviews.json` and its lockfile pins.
+`merge-audit.yml` then merges the pull request as the Actions bot, which has no bypass, so the ruleset applies. A pull request's own `verify` run uses the branch's copy of the workflow and tools, so the merge job doesn't take its word. Before merging it re-checks the branch with `main`'s copy of `tools/lockfiles.mjs`:
 
-`verify.yml` also runs on every push to `main`. My own direct pushes bypass the ruleset, so this is where a mistake of mine shows up. Pull requests can only be opened by collaborators.
+- every commit must be an audit commit (`verify --audit-only`), changing only that package's entry in `reviews.json` and its lockfile pins;
+- `validate` must pass on the result.
+
+It merges with rebase, pinned to the exact head commit that was checked. Pull requests can only be opened by collaborators, and the job only merges `audit/*` branches from this repository opened by me (the audit task acts as me).
+
+`verify.yml` also runs on every push to `main`, which catches mistakes in my own direct pushes.
 
 ## How the audit decides
 

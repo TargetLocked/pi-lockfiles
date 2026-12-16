@@ -1,0 +1,66 @@
+# Merges an audit pull request once `verify` has passed on it, as the Actions bot.
+#
+# The bot has no ruleset bypass, so the ruleset on main (pull request + verify) applies
+# to this merge. And because a pull request's own `verify` run uses the branch's copy of
+# the workflow and tools, this job does not trust it: it re-runs the checks with main's
+# copy of tools/lockfiles.mjs against the branch's commits, as data, and requires every
+# commit to be an audit commit. workflow_run jobs always run the workflow file from main.
+name: merge audit
+
+on:
+  workflow_run:
+    workflows: [verify]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: merge-audit
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'audit/') &&
+      github.event.workflow_run.actor.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out main's tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          persist-credentials: false
+      - name: Check out the audit branch as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Re-verify with main's tools
+        env:
+          LOCKFILES_ROOT: ${{ github.workspace }}/candidate
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          base=$(git -C candidate merge-base "origin/${{ github.event.repository.default_branch }}" "$HEAD_SHA")
+          node trusted/tools/lockfiles.mjs verify "$base" "$HEAD_SHA" --audit-only
+          node trusted/tools/lockfiles.mjs validate
+      - name: Merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          test -n "$PR"
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --rebase --match-head-commit "$HEAD_SHA"
