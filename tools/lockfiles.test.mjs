@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -9,7 +9,7 @@ const repoDir = mkdtempSync(join(tmpdir(), "lockfiles-test-"));
 process.env.LOCKFILES_ROOT = repoDir;
 // record() commits with plain git: give it an identity on machines without one (CI).
 Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" });
-const { begin, changeViolations, prText, record, submit, verify } = await import("./lockfiles.mjs");
+const { begin, changeViolations, parseWatch, prText, record, submit, verify, watchedChanges } = await import("./lockfiles.mjs");
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -65,7 +65,7 @@ describe("changeViolations", () => {
 		assert.match(v, /README.md changed/);
 		assert.match(v, /must be exactly/);
 		const unwatched = { ...W, "reviews.json": (review(B, "approved")), "base.json": lock({ source: `git:${OTHER}@${A}` }, { source: `git:${PKG}@${B}` }, { source: `git:github.com/evil/x@${C}` }) };
-		assert.match(changeViolations(PKG, beforeFiles, unwatched, ["reviews.json", "base.json"]).join("\n"), /added or removed/);
+		assert.match(changeViolations(PKG, beforeFiles, unwatched, ["reviews.json", "base.json"]).join("\n"), /new entries must be exactly \{"source":"git:github.com\/acme\/pi-tools@b+"\}$/m);
 	});
 	it("rejects any change to watch.json", () => {
 		const after = { "watch.json": { ...watch(), note: "x" }, ...{ "reviews.json": review(B, "escalated") }, "base.json": beforeFiles["base.json"] };
@@ -153,5 +153,89 @@ describe("record and verify", () => {
 		write("README.md", "changed\n");
 		assert.throws(() => record({ repo: PKG, commit: A, verdict: "approved", reason: "r", offline: true, skipValidate: true }), /not clean/);
 		git("checkout", "--", "README.md");
+	});
+});
+
+describe("monorepos watched by paths", () => {
+	const MONO = "github.com/acme/mono";
+	const monoWatch = () => ({
+		watchVersion: 1,
+		packages: [...watch().packages, { repo: MONO, track: "main", lockfiles: ["base.json"], paths: ["packages/a", "packages/b"] }],
+	});
+	const review = (commit, verdict, base = null) => reviews({ [MONO]: { commit, base, verdict, date: "2026-12-16" } });
+	const other = { source: `git:${OTHER}@${A}` };
+	const at = (commit, path) => ({ source: `git:${MONO}@${commit}`, path });
+
+	it("validates paths and alsoWatch in watch.json", () => {
+		const bad = (extra) => () => parseWatch({ watchVersion: 1, packages: [{ repo: MONO, track: "main", lockfiles: ["base.json"], ...extra }] });
+		assert.throws(bad({ paths: [] }), /"paths" must list/);
+		assert.throws(bad({ paths: ["../x"] }), /"paths" must list/);
+		assert.throws(bad({ paths: ["packages/a", "packages/a"] }), /twice/);
+		assert.throws(bad({ alsoWatch: ["shared"] }), /needs "paths"/);
+		assert.doesNotThrow(bad({ paths: ["packages/a"], alsoWatch: ["shared", "tsconfig.json"] }));
+	});
+
+	it("allows exactly one entry per path, all at the reviewed commit", () => {
+		const W = { "watch.json": monoWatch() };
+		const before = { ...W, "base.json": lock(other) };
+		const first = { ...W, "reviews.json": review(B, "approved"), "base.json": lock(other, at(B, "packages/a"), at(B, "packages/b")) };
+		assert.deepEqual(changeViolations(MONO, before, first, ["reviews.json", "base.json"]), []);
+
+		const onlyOne = { ...first, "base.json": lock(other, at(B, "packages/a")) };
+		assert.match(changeViolations(MONO, before, onlyOne, ["reviews.json", "base.json"]).join("\n"), /packages\/b is not pinned/);
+
+		const pinned = { ...W, "reviews.json": review(B, "approved"), "base.json": lock(other, at(B, "packages/a"), at(B, "packages/b"), at(B, "packages/c")) };
+		const moved = { ...W, "reviews.json": review(C, "approved", B), "base.json": lock(other, at(C, "packages/a"), at(C, "packages/b"), at(C, "packages/c")) };
+		assert.match(changeViolations(MONO, pinned, moved, ["reviews.json", "base.json"]).join("\n"), /packages\/c moved, but watch.json does not list it/);
+		const movedListed = { ...moved, "base.json": lock(other, at(C, "packages/a"), at(C, "packages/b"), at(B, "packages/c")) };
+		assert.deepEqual(changeViolations(MONO, pinned, movedListed, ["reviews.json", "base.json"]), []);
+	});
+
+	it("records approvals as one entry per path", () => {
+		write("watch.json", monoWatch());
+		git("commit", "-q", "-am", "watch mono");
+		record({ repo: MONO, commit: B, verdict: "approved", reason: "first", offline: true, skipValidate: true, date: "2026-12-16" });
+		assert.deepEqual(read("base.json").packages.slice(-2), [at(B, "packages/a"), at(B, "packages/b")]);
+		record({ repo: MONO, commit: C, verdict: "approved", reason: "second", offline: true, skipValidate: true, date: "2026-12-17" });
+		assert.deepEqual(read("base.json").packages.slice(-2), [at(C, "packages/a"), at(C, "packages/b")]);
+		assert.equal(read("reviews.json").reviews[MONO].base, B);
+		assert.deepEqual(verify("HEAD~2", "HEAD").map((r) => r.violations), [[], []]);
+	});
+
+	it("sees only changes to what the client loads", () => {
+		const up = mkdtempSync(join(tmpdir(), "lockfiles-mono-"));
+		const g = (...args) => execFileSync("git", args, { cwd: up, env, encoding: "utf-8" }).trim();
+		const put = (f, v) => {
+			mkdirSync(join(up, f, ".."), { recursive: true });
+			writeFileSync(join(up, f), typeof v === "string" ? v : JSON.stringify(v));
+		};
+		const commit = (m) => {
+			g("add", "-A");
+			g("commit", "-q", "-m", m);
+			return g("rev-parse", "HEAD");
+		};
+		g("init", "-q", "-b", "main");
+		put("package.json", { name: "mono", private: true, workspaces: ["packages/*"] });
+		put("package-lock.json", "{}");
+		put("packages/a/package.json", { name: "@m/a", dependencies: { "@m/c": "1.0.0", zod: "^4" } });
+		put("packages/b/package.json", { name: "@m/b" });
+		put("packages/c/package.json", { name: "@m/c" });
+		put("packages/a/index.ts", "1");
+		put("docs/x.md", "1");
+		const v1 = commit("1");
+		put("packages/b/index.ts", "2");
+		put("docs/x.md", "2");
+		const v2 = commit("2");
+		put("packages/c/index.ts", "3");
+		const v3 = commit("3");
+		const pkg = { repo: MONO, paths: ["packages/a"] };
+		const r12 = watchedChanges(up, pkg, v1, v2);
+		assert.deepEqual(r12.watched, ["package-lock.json", "package.json", "packages/a", "packages/c"]);
+		assert.deepEqual(r12.changed, [], "b and docs are not watched");
+		assert.deepEqual(watchedChanges(up, pkg, v2, v3).changed, ["packages/c"], "a sibling a depends on is");
+		assert.deepEqual(watchedChanges(up, { ...pkg, alsoWatch: ["docs"] }, v1, v2).changed, ["docs"]);
+		assert.deepEqual(watchedChanges(up, pkg, null, v3).changed, r12.watched, "a first audit covers everything watched");
+		assert.deepEqual(watchedChanges(up, { repo: MONO, paths: ["packages/b"] }, v1, v3).watched, ["packages/b"], "no dependencies, no root files");
+		rmSync(up, { recursive: true, force: true });
 	});
 });
