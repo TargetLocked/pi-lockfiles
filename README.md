@@ -93,7 +93,7 @@ Written only by `record`: the last reviewed commit of each package and its verdi
 
 ## When audits run
 
-`check.yml` runs every Sunday and whenever `watch.json` changes on `main` (so adding a package starts its first audit). Audit commits never touch `watch.json`, so they don't start a check. It runs `check` and, only if something is pending, starts the audit task with the list, using the `CC_ROUTINE_TOKEN` secret. Weeks with no upstream changes cost nothing.
+`check.yml` runs every Sunday and whenever `watch.json` changes on `main` (so adding a package starts its first audit). Audit commits never touch `watch.json`, so they don't start a check. It runs `check` and, only if something is pending, starts the audit task with the list, using the `CC_ROUTINE_TOKEN` secret and the `CC_ROUTINE_ID` repository variable (the task's `trig_...` id). Without the variable the workflow fails with an error saying so. Weeks with no upstream changes cost nothing.
 
 ## How audit results reach main
 
