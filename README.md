@@ -1,6 +1,6 @@
 # pi-lockfiles
 
-Lockfiles for [pi-lockfile](https://github.com/TargetLocked/pi-lockfile): the exact commits of the pi packages my pi clients may run. Audits move the pins forward. Full audit reports live in a separate doc, so this repo holds only lockfiles, the watch list and the tooling that guards them.
+Lockfiles for [pi-lockfile](https://github.com/TargetLocked/pi-lockfile): the exact commits of the pi packages my pi clients may run. Audits move the pins forward. Full audit reports live in a separate private repository, so this repo holds only lockfiles, the watch list and the tooling that guards them.
 
 ## Use from a client
 
@@ -69,7 +69,7 @@ pi-lockfile itself is pinned in `base.json` but not watched: I bump it by hand.
 
 ## When audits run
 
-`check.yml` runs every Sunday and whenever `watch.json` changes on `main` (so adding a package starts its first audit). It runs `check` and, only if something is pending, starts the audit task with the list, using the `CC_ROUTINE_TOKEN` secret. Weeks with no upstream changes cost nothing.
+`check.yml` runs every Sunday and whenever `watch.json` changes on `main` (so adding a package starts its first audit), except for pushes whose last commit is an audit's own `record` commit. It runs `check` and, only if something is pending, starts the audit task with the list, using the `CC_ROUTINE_TOKEN` secret. Weeks with no upstream changes cost nothing.
 
 `verify.yml` runs on every push to `main`: the CLI's tests, `validate`, and `verify` over the pushed commits. A failure means a bad audit commit is already on `main`; revert it.
 
@@ -83,6 +83,6 @@ For each pending package, the audit reviews base..tip with the oss-audit skill a
 | escalated | Anything it could not clear with confidence, including any need for install scripts (`allowBuilds`) | Unchanged; push notification |
 | rejected | Clearly unsafe | Unchanged; push notification |
 
-Each audit commit names the package, the commit range and the verdict, so `git log` is the ledger and `git revert` undoes an approval. The report for every verdict is in the [pi-lockfiles audit reports](https://claude.ai/artifact/8sTDQGcPfi8hSySMYNn5Rt) doc.
+Each audit commit names the package, the commit range and the verdict, so `git log` is the ledger and `git revert` undoes an approval. The report for every verdict is in the private TargetLocked/pi-lockfiles-report repository, and the audit commit links to it.
 
 To approve an escalated commit after reviewing it, run `record` with `--verdict approved` for that commit (or move the pin and set `lastReview.verdict` by hand).
