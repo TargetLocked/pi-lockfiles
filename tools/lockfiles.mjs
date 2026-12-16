@@ -3,7 +3,7 @@
  * Deterministic helpers for this repo, used by the GitHub Actions and by the audit task.
  *
  *   check     which watched packages have upstream commits that were never reviewed (for a
- *             monorepo watched by `paths`, only commits that change what the client loads)
+ *             package inside a monorepo, only commits that change what the client loads)
  *   record    write one review result (reviews.json, and the pin if approved), validate, verify, commit
  *   validate  check every lockfile with pi-lockfile's own parser, at the commit base.json pins
  *   verify    check that audit commits in a range changed only what an audit may change
@@ -37,16 +37,24 @@ export function parseWatch(doc) {
 	}
 	for (const key of Object.keys(doc)) if (!["watchVersion", "packages", "note"].includes(key)) errors.push(`unknown key "${key}"`);
 	const seen = new Set();
+	const wholeRepos = new Set();
+	const pathRepos = new Set();
 	doc.packages.forEach((p, i) => {
 		const at = `packages[${i}]`;
 		if (!isObject(p)) return errors.push(`${at}: not an object`);
 		for (const key of Object.keys(p)) {
 			if (key === "lastReview") errors.push(`${at}: lastReview moved to ${REVIEWS}`);
-			else if (!["repo", "track", "tags", "lockfiles", "paths", "alsoWatch", "note"].includes(key)) errors.push(`${at}: unknown key "${key}"`);
+			else if (key === "paths") errors.push(`${at}: "paths" was replaced by one entry per package, each with its own "path"`);
+			else if (!["repo", "path", "track", "tags", "lockfiles", "alsoWatch", "note"].includes(key)) errors.push(`${at}: unknown key "${key}"`);
 		}
+		if (p.path !== undefined && !isSubpath(p.path)) errors.push(`${at}: "path" must be a package directory such as "packages/pi-foo"`);
 		if (typeof p.repo !== "string" || !REPO_RE.test(p.repo)) errors.push(`${at}: "repo" must look like github.com/owner/repo`);
-		else if (seen.has(p.repo)) errors.push(`${at}: ${p.repo} is listed twice`);
-		else seen.add(p.repo);
+		else {
+			const key = packageKey(p);
+			if (seen.has(key)) errors.push(`${at}: ${key} is listed twice`);
+			seen.add(key);
+			(p.path === undefined ? wholeRepos : pathRepos).add(p.repo);
+		}
 		if (p.repo === SELF_IDENTITY) errors.push(`${at}: pi-lockfile itself is bumped by hand, not watched`);
 		if (typeof p.track !== "string" || !/^[A-Za-z0-9._/-]+$/.test(p.track)) errors.push(`${at}: "track" must be a branch name`);
 		if (p.tags !== undefined && (typeof p.tags !== "string" || !/^[A-Za-z0-9._/*-]+$/.test(p.tags))) {
@@ -55,16 +63,13 @@ export function parseWatch(doc) {
 		if (!Array.isArray(p.lockfiles) || p.lockfiles.length === 0 || !p.lockfiles.every(isLockfileName)) {
 			errors.push(`${at}: "lockfiles" must list lockfile names such as "base.json"`);
 		}
-		if (p.paths !== undefined) {
-			if (!Array.isArray(p.paths) || p.paths.length === 0 || !p.paths.every(isSubpath)) errors.push(`${at}: "paths" must list package directories such as "packages/pi-foo"`);
-			else if (new Set(p.paths).size !== p.paths.length) errors.push(`${at}: "paths" lists a directory twice`);
-		}
 		if (p.alsoWatch !== undefined) {
-			if (p.paths === undefined) errors.push(`${at}: "alsoWatch" needs "paths" (without paths, every commit is reviewed anyway)`);
+			if (p.path === undefined) errors.push(`${at}: "alsoWatch" needs "path" (without a path, every commit is reviewed anyway)`);
 			if (!Array.isArray(p.alsoWatch) || !p.alsoWatch.every(isSubpath)) errors.push(`${at}: "alsoWatch" must list files or directories in the repository`);
 		}
 		if (p.note !== undefined && typeof p.note !== "string") errors.push(`${at}: "note" must be a string`);
 	});
+	for (const repo of wholeRepos) if (pathRepos.has(repo)) errors.push(`${repo} is watched both whole and by path; pi-lockfile allows one or the other`);
 	if (errors.length) throw new Error(`${WATCH}: invalid\n  - ${errors.join("\n  - ")}`);
 	return doc;
 }
@@ -77,10 +82,10 @@ export function parseReviews(doc) {
 	}
 	const errors = [];
 	for (const key of Object.keys(doc)) if (!["reviewsVersion", "reviews"].includes(key)) errors.push(`unknown key "${key}"`);
-	for (const [repo, r] of Object.entries(doc.reviews)) {
-		if (!REPO_RE.test(repo)) errors.push(`"${repo}" is not a package identity`);
+	for (const [key, r] of Object.entries(doc.reviews)) {
+		if (!isPackageKey(key)) errors.push(`"${key}" is not a package key (host/owner/repo, or host/owner/repo//path)`);
 		const problem = reviewProblem(r);
-		if (problem) errors.push(`${repo}: ${problem}`);
+		if (problem) errors.push(`${key}: ${problem}`);
 	}
 	if (errors.length) throw new Error(`${REVIEWS}: invalid\n  - ${errors.join("\n  - ")}`);
 	return doc;
@@ -95,6 +100,16 @@ function reviewProblem(r) {
 	if (!VERDICTS.includes(r.verdict)) return `verdict must be one of ${VERDICTS.join(", ")}`;
 	if (!DATE_RE.test(r.date)) return "date must be YYYY-MM-DD";
 	return undefined;
+}
+
+/** A watched package's key: its repository, plus `//path` for a package inside a monorepo (as entryKey). */
+export function packageKey(pkg) {
+	return pkg.path === undefined ? pkg.repo : `${pkg.repo}//${pkg.path}`;
+}
+
+function isPackageKey(key) {
+	const i = key.indexOf("//");
+	return i < 0 ? REPO_RE.test(key) : REPO_RE.test(key.slice(0, i)) && isSubpath(key.slice(i + 2));
 }
 
 /** A relative path inside a repository, the way pi-lockfile accepts a "path". */
@@ -128,40 +143,34 @@ export function entryKey(entry) {
 	return typeof entry.path === "string" ? `${id}//${entry.path}` : id;
 }
 
-/** The entries a watched package owns in each of its lockfiles: one per path, or one for the whole repository. */
-export function expectedKeys(pkg) {
-	return pkg.paths ? pkg.paths.map((p) => `${pkg.repo}//${p}`) : [pkg.repo];
-}
-
 export function findByKey(lockfile, key) {
 	const packages = Array.isArray(lockfile?.packages) ? lockfile.packages : [];
 	const index = packages.findIndex((e) => entryKey(e) === key);
 	return index < 0 ? undefined : { index, entry: packages[index], ref: parseSource(packages[index].source).ref };
 }
 
-/** The pin before an audit: the first of the package's entries in its first lockfile. */
+/** The pin before an audit: the package's entry in its first lockfile. */
 function currentPin(pkg, files) {
-	const first = files[pkg.lockfiles[0]];
-	for (const key of expectedKeys(pkg)) {
-		const hit = findByKey(first, key);
-		if (hit) return hit.ref ?? null;
-	}
-	return null;
+	return findByKey(files[pkg.lockfiles[0]], packageKey(pkg))?.ref ?? null;
 }
 
-function newEntry(pkg, key, source) {
-	return key === pkg.repo ? { source } : { source, path: key.slice(pkg.repo.length + 2) };
+function newEntry(pkg, source) {
+	return pkg.path === undefined ? { source } : { source, path: pkg.path };
+}
+
+function findPackage(watch, key) {
+	return watch.packages.find((p) => packageKey(p) === key);
 }
 
 // ---------- the change rules ----------
 
 /**
- * What one audit of `identity` may change: its entry in reviews.json and, when approved,
- * the commit in its `source` in each of its lockfiles (or a new `{source}` entry on a
- * first audit). Nothing else, in no other file: watch.json is mine alone. Returns a list
- * of violations.
+ * What one audit of package `key` may change: its entry in reviews.json and, when
+ * approved, the commit in its `source` in each of its lockfiles (or a new entry on a
+ * first audit). Nothing else, in no other file, not even another package of the same
+ * repository: watch.json is mine alone. Returns a list of violations.
  */
-export function changeViolations(identity, before, after, changedPaths) {
+export function changeViolations(key, before, after, changedPaths) {
 	const v = [];
 	let watch;
 	let reviewsBefore;
@@ -173,29 +182,28 @@ export function changeViolations(identity, before, after, changedPaths) {
 	} catch (err) {
 		return [err.message];
 	}
-	const pkgBefore = watch.packages.find((p) => p.repo === identity);
-	if (!pkgBefore) return [`${identity} is not in ${WATCH}`];
+	const pkgBefore = findPackage(watch, key);
+	if (!pkgBefore) return [`${key} is not in ${WATCH}`];
 	const allowed = new Set([REVIEWS, ...pkgBefore.lockfiles]);
-	for (const p of changedPaths) if (!allowed.has(p)) v.push(`${p} changed, but an audit of ${identity} may only change ${[...allowed].join(", ")}`);
+	for (const p of changedPaths) if (!allowed.has(p)) v.push(`${p} changed, but an audit of ${key} may only change ${[...allowed].join(", ")}`);
 
 	// reviews.json: only this package's entry.
 	const ids = new Set([...Object.keys(reviewsBefore.reviews), ...Object.keys(reviewsAfter.reviews)]);
 	for (const id of ids) {
-		if (id !== identity && stable(reviewsBefore.reviews[id]) !== stable(reviewsAfter.reviews[id])) {
-			v.push(`${REVIEWS}: ${id} changed, but this audit is for ${identity}`);
+		if (id !== key && stable(reviewsBefore.reviews[id]) !== stable(reviewsAfter.reviews[id])) {
+			v.push(`${REVIEWS}: ${id} changed, but this audit is for ${key}`);
 		}
 	}
-	const review = reviewsAfter.reviews[identity];
-	if (!review) return [...v, `${REVIEWS}: ${identity} has no review after the audit`];
-	if (stable(review) === stable(reviewsBefore.reviews[identity])) v.push(`${REVIEWS}: the review of ${identity} did not change`);
+	const review = reviewsAfter.reviews[key];
+	if (!review) return [...v, `${REVIEWS}: ${key} has no review after the audit`];
+	if (stable(review) === stable(reviewsBefore.reviews[key])) v.push(`${REVIEWS}: the review of ${key} did not change`);
 
 	const basePin = currentPin(pkgBefore, before);
 	if (review.base !== basePin) v.push(`${REVIEWS}: base is ${review.base}, but the pin before the audit was ${basePin}`);
 
-	// Lockfiles: only this package's entries (one per path, or the whole repository), only
-	// their source, only to the reviewed commit, only if approved.
-	const expected = `git:${identity}@${review.commit}`;
-	const keys = expectedKeys(pkgBefore);
+	// Lockfiles: only this package's entry, only its source, only to the reviewed commit,
+	// only if approved.
+	const expected = `git:${pkgBefore.repo}@${review.commit}`;
 	for (const name of pkgBefore.lockfiles) {
 		const b = before[name];
 		const a = after[name];
@@ -206,33 +214,29 @@ export function changeViolations(identity, before, after, changedPaths) {
 		}
 		const bp = isObject(b) && Array.isArray(b.packages) ? b.packages : [];
 		if (isObject(b) && stable(omit(b, "packages")) !== stable(omit(a, "packages"))) v.push(`${name}: top-level fields changed`);
-		const missing = keys.filter((k) => !findByKey(b, k));
 		const added = a.packages.slice(bp.length);
 		if (a.packages.length < bp.length) v.push(`${name}: entries were removed`);
 		bp.forEach((e, i) => {
 			const f = a.packages[i];
-			if (parseSource(e?.source)?.identity !== identity) {
-				if (stable(e) !== stable(f)) v.push(`${name}: entry ${e?.source ?? i} changed, but this audit is for ${identity}`);
+			if (entryKey(e) !== key) {
+				if (stable(e) !== stable(f)) v.push(`${name}: entry ${entryKey(e) ?? i} changed, but this audit is for ${key}`);
 				return;
 			}
-			if (stable(omit(e, "source")) !== stable(omit(f ?? {}, "source"))) v.push(`${name}: ${entryKey(e)} changed outside "source"`);
+			if (stable(omit(e, "source")) !== stable(omit(f ?? {}, "source"))) v.push(`${name}: ${key} changed outside "source"`);
 			if (f?.source !== e.source) {
 				if (review.verdict !== "approved") v.push(`${name}: pin moved although the verdict is ${review.verdict}`);
-				if (!keys.includes(entryKey(e))) v.push(`${name}: ${entryKey(e)} moved, but ${WATCH} does not list it`);
 				if (f?.source !== expected) v.push(`${name}: pin is ${f?.source}, expected ${expected}`);
 			}
 		});
 		if (added.length > 0) {
-			const want = missing.map((k) => newEntry(pkgBefore, k, expected));
+			const want = findByKey(b, key) ? [] : [newEntry(pkgBefore, expected)];
 			if (review.verdict !== "approved") v.push(`${name}: entries added although the verdict is ${review.verdict}`);
 			if (stable(added) !== stable(want)) {
-				v.push(`${name}: new entries must be exactly ${want.map((w) => JSON.stringify(w)).join(", ") || "none (nothing was missing)"}`);
+				v.push(`${name}: new entries must be exactly ${want.map((w) => JSON.stringify(w)).join(", ") || "none (the entry was already there)"}`);
 			}
 		}
-		if (review.verdict === "approved") {
-			for (const k of keys) {
-				if (findByKey(a, k)?.entry.source !== expected) v.push(`${name}: approved, but ${k} is not pinned to ${review.commit}`);
-			}
+		if (review.verdict === "approved" && findByKey(a, key)?.entry.source !== expected) {
+			v.push(`${name}: approved, but ${key} is not pinned to ${review.commit}`);
 		}
 	}
 	return v;
@@ -285,63 +289,92 @@ function lsRemote(url, ref) {
 	return line.split("\t")[0];
 }
 
+/**
+ * Which watched packages need an audit. Packages of the same repository are checked
+ * together (one ls-remote, one fetch of their commits) but each against its own pin,
+ * tip and review.
+ */
 export function check() {
 	const watch = parseWatch(readJson(WATCH));
 	const { reviews } = parseReviews(readJson(REVIEWS, true));
 	const result = { pending: [], current: [], errors: [] };
-	for (const p of watch.packages) {
+	const byRepo = new Map();
+	for (const p of watch.packages) byRepo.set(p.repo, [...(byRepo.get(p.repo) ?? []), p]);
+	for (const [repo, pkgs] of byRepo) {
+		const items = [];
 		try {
-			let tip;
-			let tag;
-			if (p.tags) {
-				const newest = newestTag(git(["ls-remote", "--tags", "--", `https://${p.repo}`], { timeout: 60_000 }), p.tags);
-				if (!newest) throw new Error(`no tag matches ${p.tags}`);
-				({ tag, commit: tip } = newest);
-			} else {
-				tip = lsRemote(`https://${p.repo}`, `refs/heads/${p.track}`);
+			const url = `https://${repo}`;
+			const heads = new Map();
+			let tagList;
+			for (const p of pkgs) {
+				const key = packageKey(p);
+				try {
+					let tip;
+					let tag;
+					if (p.tags) {
+						tagList ??= git(["ls-remote", "--tags", "--", url], { timeout: 60_000 });
+						const newest = newestTag(tagList, p.tags);
+						if (!newest) throw new Error(`no tag matches ${p.tags}`);
+						({ tag, commit: tip } = newest);
+					} else {
+						if (!heads.has(p.track)) heads.set(p.track, lsRemote(url, `refs/heads/${p.track}`));
+						tip = heads.get(p.track);
+					}
+					const files = Object.fromEntries(p.lockfiles.map((f) => [f, readJson(f, true)]));
+					const base = currentPin(p, files);
+					const pinnedEverywhere = p.lockfiles.every((f) => findByKey(files[f], key)?.ref === tip);
+					const review = reviews[key];
+					const reviewed = review?.commit === tip;
+					const item = { package: key, repo, ...(p.path ? { path: p.path } : {}), track: p.track, ...(tag ? { tag } : {}), lockfiles: p.lockfiles, base, tip, firstAudit: base === null };
+					if (pinnedEverywhere || reviewed) {
+						result.current.push({ ...item, reason: reviewed && !pinnedEverywhere ? `tip already reviewed: ${review.verdict}` : "pinned at tip" });
+					} else if (!p.path) {
+						result.pending.push(item);
+					} else {
+						items.push({ pkg: p, item });
+					}
+				} catch (err) {
+					result.errors.push({ package: key, error: err.message });
+				}
 			}
-			const files = Object.fromEntries(p.lockfiles.map((f) => [f, readJson(f, true)]));
-			const base = currentPin(p, files);
-			const pinnedEverywhere = p.lockfiles.every((f) => expectedKeys(p).every((k) => findByKey(files[f], k)?.ref === tip));
-			const review = reviews[p.repo];
-			const reviewed = review?.commit === tip;
-			const item = { repo: p.repo, track: p.track, ...(tag ? { tag } : {}), lockfiles: p.lockfiles, ...(p.paths ? { paths: p.paths } : {}), base, tip, firstAudit: base === null };
-			if (pinnedEverywhere || reviewed) {
-				result.current.push({ ...item, reason: reviewed && !pinnedEverywhere ? `tip already reviewed: ${review.verdict}` : "pinned at tip" });
-				continue;
-			}
-			if (!p.paths) {
-				result.pending.push(item);
-				continue;
-			}
-			// A monorepo: what the client loads is the listed paths, and what they pull in.
+			if (items.length === 0) continue;
+			// Packages inside a monorepo: what the client loads is the path and what it pulls in.
 			// If none of that changed since the pin, the pin is as good as the tip.
-			const scope = withCommits(p.repo, [tip, ...(base ? [base] : [])], (dir) => watchedChanges(dir, p, base, tip));
-			if (base !== null && scope.changed.length === 0) {
-				result.current.push({ ...item, reason: `no change since ${base.slice(0, 7)} in ${scope.watched.join(", ")}` });
-			} else {
-				result.pending.push({ ...item, watched: scope.watched, ...(base !== null ? { changed: scope.changed } : {}) });
-			}
+			const commits = [...new Set(items.flatMap(({ item }) => [item.tip, ...(item.base ? [item.base] : [])]))];
+			withCommits(repo, commits, (dir) => {
+				for (const { pkg, item } of items) {
+					try {
+						const scope = watchedChanges(dir, pkg, item.base, item.tip);
+						if (item.base !== null && scope.changed.length === 0) {
+							result.current.push({ ...item, reason: `no change since ${item.base.slice(0, 7)} in ${scope.watched.join(", ")}` });
+						} else {
+							result.pending.push({ ...item, watched: scope.watched, ...(item.base !== null ? { changed: scope.changed } : {}) });
+						}
+					} catch (err) {
+						result.errors.push({ package: item.package, error: err.message });
+					}
+				}
+			});
 		} catch (err) {
-			result.errors.push({ repo: p.repo, error: err.message });
+			for (const { item } of items) result.errors.push({ package: item.package, error: err.message });
 		}
 	}
 	return result;
 }
 
 /**
- * The paths in a monorepo that decide what a client of `pkg` runs at `commit`: the
- * listed `paths` and `alsoWatch`, and, when the root is an npm workspace and the paths
- * have dependencies, its package.json and lockfile plus the sibling packages the paths
- * depend on (pi-lockfile then installs from the root lockfile and links those siblings
- * from the same checkout).
+ * The paths in a monorepo that decide what a client of `pkg` runs at `commit`: its
+ * `path` and `alsoWatch`, and, when the root is an npm workspace and the package has
+ * dependencies, the root's package.json and lockfile plus the sibling packages it
+ * depends on (pi-lockfile then installs from the root lockfile and links those siblings
+ * from the same worktree).
  */
 export function watchedPathsAt(dir, pkg, commit) {
-	const out = new Set([...pkg.paths, ...(pkg.alsoWatch ?? [])]);
+	const out = new Set([pkg.path, ...(pkg.alsoWatch ?? [])]);
 	const root = jsonAt(dir, commit, "package.json");
 	const ws = Array.isArray(root?.workspaces) ? root.workspaces : Array.isArray(root?.workspaces?.packages) ? root.workspaces.packages : [];
 	// pi-lockfile runs no install for packages without dependencies, so then the root's files don't matter.
-	const hasDeps = pkg.paths.some((p) => Object.keys(jsonAt(dir, commit, `${p}/package.json`)?.dependencies ?? {}).length > 0);
+	const hasDeps = Object.keys(jsonAt(dir, commit, `${pkg.path}/package.json`)?.dependencies ?? {}).length > 0;
 	if (ws.length === 0 || !hasDeps) return [...out];
 	for (const f of ["package.json", "package-lock.json", "npm-shrinkwrap.json"]) if (objectAt(dir, commit, f) !== "(absent)") out.add(f);
 	const byName = new Map();
@@ -355,7 +388,7 @@ export function watchedPathsAt(dir, pkg, commit) {
 			if (typeof name === "string") byName.set(name, d);
 		}
 	}
-	const queue = [...pkg.paths];
+	const queue = [pkg.path];
 	const seen = new Set();
 	while (queue.length) {
 		const d = queue.shift();
@@ -425,7 +458,9 @@ function lsTreeDirs(dir, commit, path) {
 	}
 }
 
-export function record({ repo, commit, verdict, reason, report, date, offline, skipValidate, noCommit }) {
+export function record({ package: key, repo: repoFlag, commit, verdict, reason, report, date, offline, skipValidate, noCommit }) {
+	key ??= repoFlag;
+	if (!key) throw new Error("--package is required: the key check printed (host/owner/repo, or host/owner/repo//path)");
 	if (!SHA_RE.test(commit ?? "")) throw new Error("--commit must be a full commit id");
 	if (!VERDICTS.includes(verdict)) throw new Error(`--verdict must be one of ${VERDICTS.join(", ")}`);
 	if (!reason) throw new Error("--reason is required: one line on why");
@@ -433,8 +468,9 @@ export function record({ repo, commit, verdict, reason, report, date, offline, s
 	if (dirty) throw new Error(`working tree is not clean:\n${dirty}`);
 
 	const watch = parseWatch(readJson(WATCH));
-	const pkg = watch.packages.find((p) => p.repo === repo);
-	if (!pkg) throw new Error(`${repo} is not in ${WATCH}`);
+	const pkg = findPackage(watch, key);
+	if (!pkg) throw new Error(`${key} is not in ${WATCH}`);
+	const { repo } = pkg;
 	const before = snapshot(pkg.lockfiles, (f) => readJson(f, true));
 	parseReviews(before[REVIEWS]);
 	const after = structuredClone(before);
@@ -442,23 +478,21 @@ export function record({ repo, commit, verdict, reason, report, date, offline, s
 	const reviewDate = date ?? new Date().toISOString().slice(0, 10);
 
 	const reviews = after[REVIEWS] ?? { reviewsVersion: 1, reviews: {} };
-	reviews.reviews[repo] = { commit, base, verdict, date: reviewDate };
+	reviews.reviews[key] = { commit, base, verdict, date: reviewDate };
 	reviews.reviews = Object.fromEntries(Object.entries(reviews.reviews).sort(([a], [b]) => a.localeCompare(b)));
 	after[REVIEWS] = reviews;
 	if (verdict === "approved") {
 		if (!offline) assertOnBranch(repo, pkg.track, commit);
 		for (const f of pkg.lockfiles) {
 			const doc = after[f] ?? { lockfileVersion: 1, packages: [] };
-			for (const key of expectedKeys(pkg)) {
-				const hit = findByKey(doc, key);
-				if (hit) doc.packages[hit.index].source = `git:${repo}@${commit}`;
-				else doc.packages.push(newEntry(pkg, key, `git:${repo}@${commit}`));
-			}
+			const hit = findByKey(doc, key);
+			if (hit) doc.packages[hit.index].source = `git:${repo}@${commit}`;
+			else doc.packages.push(newEntry(pkg, `git:${repo}@${commit}`));
 			after[f] = doc;
 		}
 	}
 	const changed = Object.keys(after).filter((f) => f !== WATCH && stable(after[f]) !== stable(before[f]));
-	const violations = changeViolations(repo, before, after, changed);
+	const violations = changeViolations(key, before, after, changed);
 	if (violations.length) throw new Error(`refusing to record:\n  - ${violations.join("\n  - ")}`);
 
 	for (const f of changed) writeFileSync(join(ROOT, f), `${JSON.stringify(after[f], null, 2)}\n`);
@@ -471,12 +505,12 @@ export function record({ repo, commit, verdict, reason, report, date, offline, s
 		}
 		throw err;
 	}
-	const [, ownerRepo] = repo.match(/^[^/]+\/(.+)$/);
+	const [, ownerRepo] = key.match(/^[^/]+\/(.+)$/);
 	const subject = `${ownerRepo}: ${base ? base.slice(0, 7) : "new"}..${commit.slice(0, 7)} ${verdict}`;
 	const body = [reason, report ? `Report: ${report}` : undefined].filter(Boolean).join("\n");
 	if (noCommit) return { subject, changed };
 	git(["add", "--", ...changed]);
-	git(["commit", "-q", "-m", subject, "-m", body, "-m", `${TRAILER}: ${repo}`]);
+	git(["commit", "-q", "-m", subject, "-m", body, "-m", `${TRAILER}: ${key}`]);
 	return { subject, changed, commit: git(["rev-parse", "HEAD"]).trim() };
 }
 
@@ -552,7 +586,7 @@ function nodeNeedsStripFlag() {
 }
 
 /**
- * Check every commit in from..to that carries the Lockfile-Audit trailer. With
+ * Check every commit in from..to that carries the Lockfile-Audit trailer (the package key). With
  * auditOnly, every commit must be an audit commit (how audit pull requests are merged).
  */
 export function verify(from, to = "HEAD", { auditOnly = false } = {}) {
@@ -576,7 +610,7 @@ export function verify(from, to = "HEAD", { auditOnly = false } = {}) {
 		const before = at(parents[0]);
 		// Lockfiles the package names, even unchanged ones, so the "approved means pinned" rule sees them.
 		try {
-			for (const f of parseWatch(before[WATCH]).packages.find((p) => p.repo === identity)?.lockfiles ?? []) {
+			for (const f of findPackage(parseWatch(before[WATCH]), identity)?.lockfiles ?? []) {
 				if (!(f in before)) before[f] = showJson(parents[0], f);
 			}
 		} catch {}
@@ -742,7 +776,7 @@ function writeGithubOutput(name, value) {
 export function firePayload(result) {
 	return [
 		`Pending updates found by \`node tools/lockfiles.mjs check\` in ${process.env.GITHUB_REPOSITORY ?? "this lockfiles repository"}.`,
-		"Audit exactly these, base..tip (base null means a first audit of the whole package):",
+		"Audit exactly these, base..tip (base null means a first audit of the whole package). Record each with --package <its \"package\" key>:",
 		"",
 		"```json",
 		JSON.stringify(result.pending, null, 2),
@@ -803,7 +837,7 @@ async function main(argv) {
 				[
 					"usage:",
 					"  node tools/lockfiles.mjs check [--github-output]",
-					"  node tools/lockfiles.mjs record --repo HOST/OWNER/REPO --commit SHA --verdict approved|escalated|rejected --reason TEXT [--report URL] [--offline] [--no-commit]",
+					"  node tools/lockfiles.mjs record --package HOST/OWNER/REPO[//PATH] --commit SHA --verdict approved|escalated|rejected --reason TEXT [--report URL] [--offline] [--no-commit]",
 					"  node tools/lockfiles.mjs begin                     # start audit/<date>-<time> from origin/main",
 					"  node tools/lockfiles.mjs submit [--dry-run] [--repo OWNER/REPO]   # verify, push, open the PR (REST)",
 					"  node tools/lockfiles.mjs validate",

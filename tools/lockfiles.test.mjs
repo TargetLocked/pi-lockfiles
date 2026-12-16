@@ -9,7 +9,7 @@ const repoDir = mkdtempSync(join(tmpdir(), "lockfiles-test-"));
 process.env.LOCKFILES_ROOT = repoDir;
 // record() commits with plain git: give it an identity on machines without one (CI).
 Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" });
-const { begin, changeViolations, compareVersions, newestTag, parseWatch, prText, record, submit, verify, watchedChanges } = await import("./lockfiles.mjs");
+const { begin, changeViolations, compareVersions, newestTag, parseReviews, parseWatch, prText, record, submit, verify, watchedChanges } = await import("./lockfiles.mjs");
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -156,50 +156,63 @@ describe("record and verify", () => {
 	});
 });
 
-describe("monorepos watched by paths", () => {
+describe("packages inside a monorepo", () => {
 	const MONO = "github.com/acme/mono";
+	const KA = `${MONO}//packages/a`;
+	const KB = `${MONO}//packages/b`;
 	const monoWatch = () => ({
 		watchVersion: 1,
-		packages: [...watch().packages, { repo: MONO, track: "main", lockfiles: ["base.json"], paths: ["packages/a", "packages/b"] }],
+		packages: [
+			...watch().packages,
+			{ repo: MONO, path: "packages/a", track: "main", lockfiles: ["base.json"] },
+			{ repo: MONO, path: "packages/b", track: "main", lockfiles: ["base.json"] },
+		],
 	});
-	const review = (commit, verdict, base = null) => reviews({ [MONO]: { commit, base, verdict, date: "2026-12-16" } });
+	const review = (key, commit, verdict, base = null) => ({ [key]: { commit, base, verdict, date: "2026-12-16" } });
 	const other = { source: `git:${OTHER}@${A}` };
 	const at = (commit, path) => ({ source: `git:${MONO}@${commit}`, path });
 
-	it("validates paths and alsoWatch in watch.json", () => {
-		const bad = (extra) => () => parseWatch({ watchVersion: 1, packages: [{ repo: MONO, track: "main", lockfiles: ["base.json"], ...extra }] });
-		assert.throws(bad({ paths: [] }), /"paths" must list/);
-		assert.throws(bad({ paths: ["../x"] }), /"paths" must list/);
-		assert.throws(bad({ paths: ["packages/a", "packages/a"] }), /twice/);
-		assert.throws(bad({ alsoWatch: ["shared"] }), /needs "paths"/);
-		assert.doesNotThrow(bad({ paths: ["packages/a"], alsoWatch: ["shared", "tsconfig.json"] }));
+	it("validates one entry per package in watch.json", () => {
+		const bad = (...pkgs) => () => parseWatch({ watchVersion: 1, packages: pkgs.map((extra) => ({ repo: MONO, track: "main", lockfiles: ["base.json"], ...extra })) });
+		assert.throws(bad({ paths: ["packages/a"] }), /replaced by one entry per package/);
+		assert.throws(bad({ path: "../x" }), /"path" must be a package directory/);
+		assert.throws(bad({ path: "packages/a" }, { path: "packages/a" }), /packages\/a is listed twice/);
+		assert.throws(bad({}, { path: "packages/a" }), /both whole and by path/);
+		assert.throws(bad({ alsoWatch: ["shared"] }), /needs "path"/);
+		assert.doesNotThrow(bad({ path: "packages/a", alsoWatch: ["shared", "tsconfig.json"] }, { path: "packages/b", tags: "b-v*" }));
+		assert.throws(() => parseReviews(reviews({ [`${MONO}//../x`]: { commit: A, base: null, verdict: "approved", date: "2026-12-16" } })), /not a package key/);
 	});
 
-	it("allows exactly one entry per path, all at the reviewed commit", () => {
+	it("lets an audit move only its own package, not its siblings", () => {
 		const W = { "watch.json": monoWatch() };
-		const before = { ...W, "base.json": lock(other) };
-		const first = { ...W, "reviews.json": review(B, "approved"), "base.json": lock(other, at(B, "packages/a"), at(B, "packages/b")) };
-		assert.deepEqual(changeViolations(MONO, before, first, ["reviews.json", "base.json"]), []);
+		const before = { ...W, "base.json": lock(other, at(B, "packages/b")) };
+		const first = { ...W, "reviews.json": reviews(review(KA, C, "approved")), "base.json": lock(other, at(B, "packages/b"), at(C, "packages/a")) };
+		assert.deepEqual(changeViolations(KA, before, first, ["reviews.json", "base.json"]), []);
 
-		const onlyOne = { ...first, "base.json": lock(other, at(B, "packages/a")) };
-		assert.match(changeViolations(MONO, before, onlyOne, ["reviews.json", "base.json"]).join("\n"), /packages\/b is not pinned/);
+		const both = { ...first, "base.json": lock(other, at(C, "packages/b"), at(C, "packages/a")) };
+		assert.match(changeViolations(KA, before, both, ["reviews.json", "base.json"]).join("\n"), /packages\/b changed, but this audit is for .*packages\/a/);
 
-		const pinned = { ...W, "reviews.json": review(B, "approved"), "base.json": lock(other, at(B, "packages/a"), at(B, "packages/b"), at(B, "packages/c")) };
-		const moved = { ...W, "reviews.json": review(C, "approved", B), "base.json": lock(other, at(C, "packages/a"), at(C, "packages/b"), at(C, "packages/c")) };
-		assert.match(changeViolations(MONO, pinned, moved, ["reviews.json", "base.json"]).join("\n"), /packages\/c moved, but watch.json does not list it/);
-		const movedListed = { ...moved, "base.json": lock(other, at(C, "packages/a"), at(C, "packages/b"), at(B, "packages/c")) };
-		assert.deepEqual(changeViolations(MONO, pinned, movedListed, ["reviews.json", "base.json"]), []);
+		const twoAdded = { ...first, "base.json": lock(other, at(B, "packages/b"), at(C, "packages/a"), at(C, "packages/c")) };
+		assert.match(changeViolations(KA, before, twoAdded, ["reviews.json", "base.json"]).join("\n"), /new entries must be exactly/);
+
+		const otherReview = { ...first, "reviews.json": reviews({ ...review(KA, C, "approved"), ...review(KB, C, "approved") }) };
+		assert.match(changeViolations(KA, before, otherReview, ["reviews.json", "base.json"]).join("\n"), /reviews.json: .*packages\/b changed/);
+		assert.match(changeViolations(MONO, before, first, ["reviews.json", "base.json"]).join("\n"), /not in watch.json/);
 	});
 
-	it("records approvals as one entry per path", () => {
+	it("records each package at its own commit, with its key in the trailer", () => {
 		write("watch.json", monoWatch());
 		git("commit", "-q", "-am", "watch mono");
-		record({ repo: MONO, commit: B, verdict: "approved", reason: "first", offline: true, skipValidate: true, date: "2026-12-16" });
-		assert.deepEqual(read("base.json").packages.slice(-2), [at(B, "packages/a"), at(B, "packages/b")]);
-		record({ repo: MONO, commit: C, verdict: "approved", reason: "second", offline: true, skipValidate: true, date: "2026-12-17" });
+		record({ package: KA, commit: B, verdict: "approved", reason: "first a", offline: true, skipValidate: true, date: "2026-12-16" });
+		record({ package: KB, commit: C, verdict: "approved", reason: "first b", offline: true, skipValidate: true, date: "2026-12-16" });
+		assert.deepEqual(read("base.json").packages.slice(-2), [at(B, "packages/a"), at(C, "packages/b")]);
+		record({ package: KA, commit: C, verdict: "approved", reason: "second a", offline: true, skipValidate: true, date: "2026-12-17" });
 		assert.deepEqual(read("base.json").packages.slice(-2), [at(C, "packages/a"), at(C, "packages/b")]);
-		assert.equal(read("reviews.json").reviews[MONO].base, B);
-		assert.deepEqual(verify("HEAD~2", "HEAD").map((r) => r.violations), [[], []]);
+		assert.deepEqual(Object.keys(read("reviews.json").reviews).filter((k) => k.startsWith(MONO)), [KA, KB]);
+		assert.equal(read("reviews.json").reviews[KA].base, B);
+		assert.equal(git("log", "-1", "--format=%s%n%(trailers:key=Lockfile-Audit,valueonly)").trim(), `acme/mono//packages/a: ${B.slice(0, 7)}..${C.slice(0, 7)} approved\n${KA}`);
+		assert.deepEqual(verify("HEAD~3", "HEAD").map((r) => [r.identity, r.violations]), [[KA, []], [KB, []], [KA, []]]);
+		assert.throws(() => record({ package: MONO, commit: C, verdict: "approved", reason: "r", offline: true, skipValidate: true }), /not in watch.json/);
 	});
 
 	it("sees only changes to what the client loads", () => {
@@ -228,14 +241,14 @@ describe("monorepos watched by paths", () => {
 		const v2 = commit("2");
 		put("packages/c/index.ts", "3");
 		const v3 = commit("3");
-		const pkg = { repo: MONO, paths: ["packages/a"] };
+		const pkg = { repo: MONO, path: "packages/a" };
 		const r12 = watchedChanges(up, pkg, v1, v2);
 		assert.deepEqual(r12.watched, ["package-lock.json", "package.json", "packages/a", "packages/c"]);
 		assert.deepEqual(r12.changed, [], "b and docs are not watched");
 		assert.deepEqual(watchedChanges(up, pkg, v2, v3).changed, ["packages/c"], "a sibling a depends on is");
 		assert.deepEqual(watchedChanges(up, { ...pkg, alsoWatch: ["docs"] }, v1, v2).changed, ["docs"]);
 		assert.deepEqual(watchedChanges(up, pkg, null, v3).changed, r12.watched, "a first audit covers everything watched");
-		assert.deepEqual(watchedChanges(up, { repo: MONO, paths: ["packages/b"] }, v1, v3).watched, ["packages/b"], "no dependencies, no root files");
+		assert.deepEqual(watchedChanges(up, { repo: MONO, path: "packages/b" }, v1, v3).watched, ["packages/b"], "no dependencies, no root files");
 		rmSync(up, { recursive: true, force: true });
 	});
 });
