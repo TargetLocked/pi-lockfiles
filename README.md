@@ -30,12 +30,12 @@ Plain Node (20+ for most commands, 22.18+ for `validate`), no dependencies.
 
 ```sh
 node tools/lockfiles.mjs check      # watched packages whose track branch has unreviewed commits (JSON);
-                                    # for paths, only commits that change what clients run
+                                    # for a package inside a monorepo, only commits that change what clients run
 node tools/lockfiles.mjs validate   # every lockfile, and base.json with each other one, through pi-lockfile's
                                     # own parser at the version base.json gives it (a pinned commit, or the
                                     # tip of the branch it follows)
 node tools/lockfiles.mjs begin      # start this run's branch audit/<date>-<time> from origin/main
-node tools/lockfiles.mjs record --repo github.com/owner/repo --commit <tip> \
+node tools/lockfiles.mjs record --package github.com/owner/repo[//path] --commit <tip> \
   --verdict approved|escalated|rejected --reason "one line" --report <url>
 node tools/lockfiles.mjs submit     # verify the branch (audit commits only), push it, open its PR
 node tools/lockfiles.mjs verify <from> [<to>] [--audit-only]
@@ -43,7 +43,7 @@ node tools/lockfiles.mjs verify <from> [<to>] [--audit-only]
 
 `submit` opens the pull request through GitHub's REST API (`gh api`), because GraphQL is blocked in the audit task's environment. The PR's title and body are built from the audit commits' messages, which are public anyway.
 
-`record` is the only way an audit changes the repo. It sets the package's entry in `reviews.json` and, when approved, the pin (or adds `{"source": ...}`, one per path for a monorepo, on a first audit); checks that the approved commit is on the upstream `track` branch; refuses any change beyond that; validates; and commits with a `Lockfile-Audit: <repo>` trailer. `verify` re-checks every commit carrying that trailer. These rules catch mistakes. They do not stop a compromised audit task, which has push access anyway; `git log` and `git revert` are the backstop.
+`record` is the only way an audit changes the repo. It sets the package's entry in `reviews.json` and, when approved, the pin (or adds `{"source": ...}`, plus `"path"` for a package inside a monorepo, on a first audit); checks that the approved commit is on the upstream `track` branch; refuses any change beyond that, including to other packages of the same repository; validates; and commits with a `Lockfile-Audit: <package key>` trailer. A package's key is its repository (`github.com/owner/repo`), or `github.com/owner/repo//<path>` for a package inside a monorepo; `check` prints it as `package`, and `reviews.json` is keyed by it. `verify` re-checks every commit carrying that trailer. These rules catch mistakes. They do not stop a compromised audit task, which has push access anyway; `git log` and `git revert` are the backstop.
 
 ## watch.json
 
@@ -68,23 +68,25 @@ Add `"tags": "v*"` (a tag pattern; only `*` is special) to audit releases rather
 { "repo": "github.com/owner/pi-something", "track": "main", "tags": "v*", "lockfiles": ["base.json"] }
 ```
 
-- `check` then targets the newest matching tag, by version order (`v1.10.0` after `v1.9.2`, a pre-release before its release), instead of the branch tip. Only the part matched by `*` is compared, so a monorepo that tags each package separately works with a per-package pattern such as `"tags": "pi-statusline-v*"` next to `"paths"`. Pushes after a release don't start an audit; the next tag does.
+- `check` then targets the newest matching tag, by version order (`v1.10.0` after `v1.9.2`, a pre-release before its release), instead of the branch tip. Only the part matched by `*` is compared, so a monorepo that tags each package separately works with a per-package pattern such as `"tags": "pi-statusline-v*"` on that package's entry. Pushes after a release don't start an audit; the next tag does.
 - The pin is still the commit the tag points at, never the tag name, because tags can be moved. An approved commit must still be on `track`.
 - Without `tags`, a package follows its branch as before. A repository with no matching tag shows up as an error in `check`.
 
 ### Packages inside a monorepo
 
-To use some packages of a monorepo rather than the whole repository, list their directories in `paths`:
+To use some packages of a monorepo rather than the whole repository, give each its own entry with a `path`:
 
 ```json
-{ "repo": "github.com/owner/pi-packages", "track": "main", "lockfiles": ["base.json"], "paths": ["packages/pi-foo"] }
+{ "repo": "github.com/owner/pi-packages", "path": "packages/pi-foo", "track": "main", "tags": "pi-foo-v*", "lockfiles": ["base.json"] },
+{ "repo": "github.com/owner/pi-packages", "path": "packages/pi-bar", "track": "main", "lockfiles": ["base.json"] }
 ```
 
-- Each path becomes its own lockfile entry, `{"source": "git:<repo>@<commit>", "path": "packages/pi-foo"}`, which pi-lockfile installs from one shared checkout. So all paths of a repository share one pin, and one audit and one review cover them together.
-- `check` only reports the repository as pending when something a client actually runs changed since the pin: the paths themselves; for an npm workspace root, the sibling packages they depend on; and, when they have dependencies, the root `package.json` and `package-lock.json` the install reads. Commits that touch only other packages leave the pin where it is, at no cost.
+- Each entry is a package of its own: its own lockfile entry, `{"source": "git:<repo>@<commit>", "path": "packages/pi-foo"}`, its own pin, `tags`, review and audit. pi-lockfile installs every pinned commit of a repository as a worktree of one clone, so packages may sit at different commits.
+- `check` handles the entries of one repository together (one `ls-remote`, one fetch), but reports each package on its own, and only as pending when something a client of it actually runs changed since its pin: its path; for an npm workspace root, the sibling packages it depends on; and, when it has dependencies, the root `package.json` and `package-lock.json` the install reads. Commits that touch only other packages leave the pin where it is, at no cost.
 - `alsoWatch` (optional) adds more files or directories to compare, for a package that loads code from elsewhere in the repository by relative path. The audit says when one is needed.
+- A repository is watched either whole or by path, not both.
 
-Lockfile entries with `path` need pi-lockfile 0.2 or later, both on clients and as the validator.
+Lockfile entries with `path` need pi-lockfile 0.2 or later, both on clients and as the validator; packages of one repository at different commits need 0.3.
 
 To start watching a package, add an entry. The push starts its first audit, which, if it approves, adds the entry to each listed lockfile. To stop, remove the entry from `watch.json` and from the lockfiles.
 
