@@ -3,8 +3,9 @@
   "note": "Packages every client gets.",
   "packages": [
     {
-      "source": "git:github.com/TargetLocked/pi-lockfile@ef3e68e168580c6cfffb8e35c51df49847a9e29503ce40acc5083119b39b82c6",
-      "note": "pi-lockfile itself. Not in watch.json: bumped by hand."
+      "source": "git:github.com/TargetLocked/pi-lockfile@main",
+      "unpinned": true,
+      "note": "pi-lockfile itself. Not in watch.json: follow main."
     },
     {
       "source": "git:github.com/lxdlam/pi-bifrost-provider@c2b605fd61ba807ea61a1e2b71f24f3f6128aee7"
