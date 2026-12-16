@@ -18,13 +18,21 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  ROUTINE_ID: trig_01WYHLiQPWCNvZ85k7xdn33C
+  # The audit task to start: a repository variable (Settings > Secrets and variables >
+  # Actions > Variables), so this repository works as a template.
+  ROUTINE_ID: ${{ vars.CC_ROUTINE_ID }}
 
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Require the CC_ROUTINE_ID variable
+        run: |
+          if [ -z "$ROUTINE_ID" ]; then
+            echo "::error::Repository variable CC_ROUTINE_ID is not set. Set it to the audit task's trigger id (trig_...) under Settings > Secrets and variables > Actions > Variables."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
