@@ -9,6 +9,34 @@
         "base.json"
       ],
       "note": "pi provider for my Bifrost gateway"
+    },
+    {
+      "repo": "github.com/gotgenes/pi-packages",
+      "path": "packages/pi-permission-system",
+      "track": "main",
+      "tags": "pi-permission-system-v*",
+      "lockfiles": [
+        "base.json"
+      ],
+      "note": "Permission rules for pi's tool calls"
+    },
+    {
+      "repo": "github.com/Pringled/pi-extensions",
+      "path": "packages/pi-background",
+      "track": "main",
+      "lockfiles": [
+        "base.json"
+      ],
+      "note": "Runs long commands in the background and wakes pi when they finish. No release tags upstream, so it follows main"
+    },
+    {
+      "repo": "github.com/Pringled/pi-extensions",
+      "path": "packages/pi-away",
+      "track": "main",
+      "lockfiles": [
+        "base.json"
+      ],
+      "note": "One-line recap of the session when you come back, plus /recap. No release tags upstream, so it follows main"
     }
   ]
 }
