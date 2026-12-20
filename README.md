@@ -4,7 +4,24 @@ Lockfiles for [pi-lockfile](https://github.com/TargetLocked/pi-lockfile): the ex
 
 ## Use from a client
 
-`~/.pi/agent/pi-lockfile.json`:
+On a machine that already has pi (and git, node 22.18+, npm):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/TargetLocked/pi-lockfiles/main/setup.sh | bash
+```
+
+`setup.sh` adds `base.json` to `~/.pi/agent/pi-lockfile.json` (keeping anything already there), fetches pi-lockfile at the ref `base.json` gives it into a temporary directory, and runs its `status` to show what would change. After you confirm, it backs up `settings.json` and runs pi-lockfile's `sync`, which installs pi-lockfile and every locked package without lifecycle scripts and removes every npm or git package no lockfile lists (local-path packages stay). pi itself is not run; restart it afterwards. Options:
+
+```sh
+./setup.sh --lockfile laptop.json   # subscribe to a machine-specific lockfile too (URL or path; repeatable)
+./setup.sh --dry-run                # show what would change, then put pi-lockfile.json back
+./setup.sh --yes                    # apply without asking (also: curl ... | bash -s -- --yes)
+./setup.sh --agent-dir DIR          # default: $PI_CODING_AGENT_DIR, else ~/.pi/agent
+```
+
+Running it again on a machine that is already set up changes nothing.
+
+By hand instead: install pi-lockfile (see its [setup](https://github.com/TargetLocked/pi-lockfile#setup)) and create `~/.pi/agent/pi-lockfile.json`:
 
 ```json
 {
@@ -21,6 +38,7 @@ A machine-specific lockfile goes next to `base.json` (for example `laptop.json`)
 | `base.json`, other `*.json` lockfiles | the audit, and me | The pins clients enforce. Format: [pi-lockfile README](https://github.com/TargetLocked/pi-lockfile#lockfile-format). |
 | `watch.json` | me | Which packages the audit follows, and where. |
 | `reviews.json` | the audit, through `record` | The last reviewed commit and verdict per package. |
+| `setup.sh` | me | Sets up pi-lockfile and `base.json` on a machine that already has pi. |
 | `tools/lockfiles.mjs` | me | The deterministic parts: checking upstream, recording a review, validating, verifying. |
 | `.github/workflows/` | me | `check.yml` starts the audit when needed; `verify.yml` guards `main`. |
 
