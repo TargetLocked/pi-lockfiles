@@ -4,7 +4,7 @@
     "github.com/gotgenes/pi-packages//packages/pi-permission-system": {
       "commit": "97a359751e3f99157a03369aea1ac69706c06ca3",
       "base": null,
-      "verdict": "escalated",
+      "verdict": "approved",
       "date": "2026-12-20"
     },
     "github.com/lxdlam/pi-bifrost-provider": {
