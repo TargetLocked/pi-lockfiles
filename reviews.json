@@ -1,6 +1,12 @@
 {
   "reviewsVersion": 1,
   "reviews": {
+    "github.com/gotgenes/pi-packages//packages/pi-permission-system": {
+      "commit": "97a359751e3f99157a03369aea1ac69706c06ca3",
+      "base": null,
+      "verdict": "escalated",
+      "date": "2026-12-20"
+    },
     "github.com/lxdlam/pi-bifrost-provider": {
       "commit": "c2b605fd61ba807ea61a1e2b71f24f3f6128aee7",
       "base": null,
