@@ -13,6 +13,12 @@
       "verdict": "approved",
       "date": "2026-12-16"
     },
+    "github.com/Pringled/pi-extensions//packages/pi-away": {
+      "commit": "537c9d63efbd0fa03c59bc18d8467cad07f81608",
+      "base": null,
+      "verdict": "approved",
+      "date": "2026-12-20"
+    },
     "github.com/Pringled/pi-extensions//packages/pi-background": {
       "commit": "537c9d63efbd0fa03c59bc18d8467cad07f81608",
       "base": null,
