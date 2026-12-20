@@ -7,6 +7,8 @@
  *   record    write one review result (reviews.json, and the pin if approved), validate, verify, commit
  *   validate  check every lockfile with pi-lockfile's own parser, at the commit base.json pins
  *   verify    check that audit commits in a range changed only what an audit may change
+ *   deps-lock write the package.json and package-lock.json pi-lockfile installs from for a
+ *             package of a pnpm monorepo (for the audit's dependency scan)
  *
  * Plain JavaScript (Node 20+), no dependencies.
  */
@@ -15,7 +17,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const ROOT = process.env.LOCKFILES_ROOT ? resolve(process.env.LOCKFILES_ROOT) : resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -406,12 +408,83 @@ export function watchedPathsAt(dir, pkg, commit) {
 	return [...out];
 }
 
-/** Which watched paths differ between base and tip (git object ids, so no file contents are compared). */
+/**
+ * Which watched paths differ between base and tip (git object ids, so no file contents are
+ * compared), plus, for a package pi-lockfile installs from a pnpm-lock.yaml, whether its part of
+ * that lockfile changed: the lockfile as a whole changes with every dependency bump anywhere in
+ * the monorepo.
+ */
 export function watchedChanges(dir, pkg, base, tip) {
 	const watched = [...new Set([...watchedPathsAt(dir, pkg, tip), ...(base ? watchedPathsAt(dir, pkg, base) : [])])].sort();
-	if (!base) return { watched, changed: watched };
-	const changed = watched.filter((p) => objectAt(dir, base, p) !== objectAt(dir, tip, p));
+	const changed = base ? watched.filter((p) => objectAt(dir, base, p) !== objectAt(dir, tip, p)) : [...watched];
+	if (pnpmLockedAt(dir, pkg, tip) || (base && pnpmLockedAt(dir, pkg, base))) {
+		const tipSlice = pnpmSliceAt(dir, pkg, tip);
+		if (tipSlice !== undefined) {
+			const label = pnpmSliceLabel(pkg);
+			watched.push(label);
+			if (!base || pnpmSliceAt(dir, pkg, base) !== tipSlice) changed.push(label);
+		}
+	}
 	return { watched, changed };
+}
+
+export const pnpmSliceLabel = (pkg) => `pnpm-lock.yaml (${pkg.path}'s dependencies)`;
+
+/**
+ * Whether pi-lockfile takes this package's dependency versions from the root pnpm-lock.yaml at
+ * `commit`: a package with dependencies, not in npm workspaces, without a lockfile of its own.
+ */
+function pnpmLockedAt(dir, pkg, commit) {
+	if (!pkg.path) return false;
+	const root = jsonAt(dir, commit, "package.json");
+	const ws = Array.isArray(root?.workspaces) ? root.workspaces : Array.isArray(root?.workspaces?.packages) ? root.workspaces.packages : [];
+	if (ws.length > 0) return false;
+	if (Object.keys(jsonAt(dir, commit, `${pkg.path}/package.json`)?.dependencies ?? {}).length === 0) return false;
+	if (["package-lock.json", "npm-shrinkwrap.json"].some((f) => objectAt(dir, commit, `${pkg.path}/${f}`) !== "(absent)")) return false;
+	return objectAt(dir, commit, "pnpm-lock.yaml") !== "(absent)";
+}
+
+let pnpmModule;
+/**
+ * pi-lockfile's pnpm-lock.yaml reader at the version clients run, or null if that version has
+ * none (its clients then don't pin these dependencies, so there is nothing to compare).
+ */
+export function pnpmLockModule() {
+	if (pnpmModule === undefined) {
+		const file = join(validatorCheckout(), "src", "pnpm-lock.ts");
+		pnpmModule = existsSync(file) ? file : null;
+	}
+	return pnpmModule;
+}
+
+/**
+ * The package's part of pnpm-lock.yaml at `commit` as pi-lockfile reads it (exact versions,
+ * checksums, platforms), as canonical JSON; the reason pi-lockfile would refuse it; or
+ * undefined when the client's pi-lockfile does not read pnpm-lock.yaml.
+ */
+function pnpmSliceAt(dir, pkg, commit) {
+	if (!pnpmLockedAt(dir, pkg, commit)) return "(not installed from pnpm-lock.yaml)";
+	const lib = pnpmLockModule();
+	if (!lib) return undefined;
+	const input = JSON.stringify({
+		lock: execFileSync("git", ["-C", dir, "show", `${commit}:pnpm-lock.yaml`], { encoding: "utf-8", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: 120_000 }),
+		importer: pkg.path,
+		manifest: jsonAt(dir, commit, `${pkg.path}/package.json`),
+	});
+	const script = `import { pnpmSlice, readPnpmLock } from ${JSON.stringify(pathToFileURL(lib).href)};
+const sorted = (v) => Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v;
+let text = "";
+for await (const chunk of process.stdin) text += chunk;
+const { lock, importer, manifest } = JSON.parse(text);
+try {
+	const slice = pnpmSlice(readPnpmLock(lock), importer, { dependencies: manifest?.dependencies, optionalDependencies: manifest?.optionalDependencies });
+	process.stdout.write(JSON.stringify({ slice: sorted(slice) }));
+} catch (err) {
+	process.stdout.write(JSON.stringify({ error: err.message }));
+}`;
+	const nodeArgs = nodeNeedsStripFlag() ? ["--experimental-strip-types", "--no-warnings"] : [];
+	const out = JSON.parse(execFileSync(process.execPath, [...nodeArgs, "--input-type=module", "-e", script], { input, encoding: "utf-8", maxBuffer: 64 * 1024 * 1024, timeout: 120_000 }));
+	return out.error !== undefined ? `(refused: ${out.error})` : JSON.stringify(out.slice);
 }
 
 /** A throwaway repo holding just these commits and their trees; blobs are fetched when read. */
@@ -700,6 +773,32 @@ function gh(args) {
 	}
 }
 
+/**
+ * For the package at `path` in a checkout of a pnpm monorepo: write into `out` the package.json
+ * and package-lock.json that pi-lockfile (at the version clients run) builds from the root's
+ * pnpm-lock.yaml and installs with `npm ci`. Returns false if clients don't install it that way.
+ */
+export function depsLock(checkout, path, out) {
+	const lib = pnpmLockModule();
+	if (!lib || !existsSync(join(checkout, "pnpm-lock.yaml"))) return false;
+	const script = `import { pnpmInstallPlan } from ${JSON.stringify(pathToFileURL(lib).href)};
+const [root, dir] = process.argv.slice(1);
+process.stdout.write(JSON.stringify(pnpmInstallPlan(root, dir) ?? null));`;
+	const nodeArgs = nodeNeedsStripFlag() ? ["--experimental-strip-types", "--no-warnings"] : [];
+	let plan;
+	try {
+		plan = JSON.parse(execFileSync(process.execPath, [...nodeArgs, "--input-type=module", "-e", script, resolve(checkout), resolve(checkout, path)], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 120_000 }));
+	} catch (err) {
+		const msg = (err.stderr || err.message).trim().split("\n").find((l) => /Error:/.test(l)) ?? (err.stderr || err.message).trim();
+		throw new Error(`pi-lockfile refuses to install ${path} from pnpm-lock.yaml: ${msg.replace(/^.*?Error: /, "")}`);
+	}
+	if (!plan) return false;
+	mkdirSync(out, { recursive: true });
+	writeFileSync(join(out, "package.json"), `${JSON.stringify(plan.manifest, null, 2)}\n`);
+	writeFileSync(join(out, "package-lock.json"), `${JSON.stringify(plan.packageLock, null, 2)}\n`);
+	return true;
+}
+
 // ---------- helpers ----------
 
 function git(args, opts = {}) {
@@ -810,6 +909,15 @@ async function main(argv) {
 			const r = submit({ repo: flags.repo, dryRun: flags.dryRun });
 			if (flags.dryRun) console.log(`would push ${r.branch} and open on ${r.slug}:\n${r.title}\n\n${r.body}`);
 			else console.log(`${r.existing ? "already open" : "opened"}: ${r.url}`);
+			return 0;
+		}
+		case "deps-lock": {
+			if (rest.length !== 3) throw new Error("usage: deps-lock <checkout> <path> <out dir>");
+			if (!depsLock(rest[0], rest[1], rest[2])) {
+				console.log(`${rest[1]}: not installed from pnpm-lock.yaml by the pi-lockfile clients run; its dependency versions are not pinned`);
+				return 3;
+			}
+			console.log(`wrote ${join(rest[2], "package.json")} and package-lock.json`);
 			return 0;
 		}
 		case "validate": {

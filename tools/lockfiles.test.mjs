@@ -9,7 +9,7 @@ const repoDir = mkdtempSync(join(tmpdir(), "lockfiles-test-"));
 process.env.LOCKFILES_ROOT = repoDir;
 // record() commits with plain git: give it an identity on machines without one (CI).
 Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" });
-const { begin, changeViolations, compareVersions, newestTag, parseReviews, parseWatch, prText, record, submit, verify, watchedChanges } = await import("./lockfiles.mjs");
+const { begin, changeViolations, compareVersions, depsLock, newestTag, parseReviews, parseWatch, pnpmLockModule, pnpmSliceLabel, prText, record, submit, verify, watchedChanges } = await import("./lockfiles.mjs");
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -249,6 +249,72 @@ describe("packages inside a monorepo", () => {
 		assert.deepEqual(watchedChanges(up, { ...pkg, alsoWatch: ["docs"] }, v1, v2).changed, ["docs"]);
 		assert.deepEqual(watchedChanges(up, pkg, null, v3).changed, r12.watched, "a first audit covers everything watched");
 		assert.deepEqual(watchedChanges(up, { repo: MONO, path: "packages/b" }, v1, v3).watched, ["packages/b"], "no dependencies, no root files");
+		rmSync(up, { recursive: true, force: true });
+	});
+
+	it("sees a pnpm monorepo package's dependency changes in its part of pnpm-lock.yaml only", (t) => {
+		if (!pnpmLockModule()) return t.skip("pi-lockfile at the version base.json gives does not read pnpm-lock.yaml");
+		const up = mkdtempSync(join(tmpdir(), "lockfiles-pnpm-"));
+		const g = (...args) => execFileSync("git", args, { cwd: up, env, encoding: "utf-8" }).trim();
+		const put = (f, v) => {
+			mkdirSync(join(up, f, ".."), { recursive: true });
+			writeFileSync(join(up, f), typeof v === "string" ? v : JSON.stringify(v));
+		};
+		const commit = (m) => {
+			g("add", "-A");
+			g("commit", "-q", "-m", m);
+			return g("rev-parse", "HEAD");
+		};
+		const integrity = { "2.1.2": "sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==", "2.1.3": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==" };
+		const pnpmLock = (aMs, bMs) => `lockfileVersion: '9.0'
+
+importers:
+
+  packages/a:
+    dependencies:
+      ms:
+        specifier: ^2.1.0
+        version: ${aMs}
+
+  packages/b:
+    dependencies:
+      ms:
+        specifier: ^2.1.0
+        version: ${bMs}
+
+packages:
+
+${[...new Set([aMs, bMs])].sort().map((v) => `  ms@${v}:\n    resolution: {integrity: ${integrity[v]}}\n`).join("\n")}
+snapshots:
+
+${[...new Set([aMs, bMs])].sort().map((v) => `  ms@${v}: {}\n`).join("\n")}`;
+		g("init", "-q", "-b", "main");
+		put("package.json", { name: "mono", private: true });
+		put("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+		put("packages/a/package.json", { name: "a", dependencies: { ms: "^2.1.0" }, devDependencies: { typescript: "catalog:" } });
+		put("packages/b/package.json", { name: "b", dependencies: { ms: "^2.1.0" } });
+		put("pnpm-lock.yaml", pnpmLock("2.1.2", "2.1.2"));
+		const v1 = commit("1");
+		put("pnpm-lock.yaml", pnpmLock("2.1.2", "2.1.3"));
+		const v2 = commit("b's ms");
+		put("pnpm-lock.yaml", pnpmLock("2.1.3", "2.1.3"));
+		const v3 = commit("a's ms");
+		put("packages/a/package.json", { name: "a", dependencies: { ms: "^2.1.3" }, devDependencies: { typescript: "catalog:" } });
+		const v4 = commit("stale lockfile");
+		const pkg = { repo: MONO, path: "packages/a" };
+		const label = pnpmSliceLabel(pkg);
+		assert.deepEqual(watchedChanges(up, pkg, v1, v2), { watched: ["packages/a", label], changed: [] }, "another package's bump is not a's");
+		assert.deepEqual(watchedChanges(up, pkg, v2, v3).changed, [label]);
+		assert.deepEqual(watchedChanges(up, pkg, null, v1).changed, ["packages/a", label], "a first audit covers it");
+		assert.deepEqual(watchedChanges(up, pkg, v3, v4).changed, ["packages/a", label], "a lockfile pi-lockfile would refuse counts as a change");
+		assert.deepEqual(watchedChanges(up, { repo: MONO, path: "packages/b" }, v2, v3).changed, [], "b's part did not change");
+		const out = join(up, "..", `${up.split("/").pop()}-scan`);
+		assert.throws(() => depsLock(up, "packages/a", out), /refuses to install packages\/a from pnpm-lock.yaml: .*out of date/, "the working tree is at the stale commit");
+		g("checkout", "-q", v3);
+		assert.equal(depsLock(up, "packages/a", out), true);
+		assert.deepEqual(JSON.parse(readFileSync(join(out, "package.json"), "utf-8")).dependencies, { ms: "2.1.3" });
+		assert.equal(JSON.parse(readFileSync(join(out, "package-lock.json"), "utf-8")).packages["node_modules/ms"].integrity, integrity["2.1.3"]);
+		rmSync(out, { recursive: true, force: true });
 		rmSync(up, { recursive: true, force: true });
 	});
 });

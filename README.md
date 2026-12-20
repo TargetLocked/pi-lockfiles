@@ -39,6 +39,8 @@ node tools/lockfiles.mjs record --package github.com/owner/repo[//path] --commit
   --verdict approved|escalated|rejected --reason "one line" --report <url>
 node tools/lockfiles.mjs submit     # verify the branch (audit commits only), push it, open its PR
 node tools/lockfiles.mjs verify <from> [<to>] [--audit-only]
+node tools/lockfiles.mjs deps-lock <checkout> <path> <out>  # the package.json and package-lock.json pi-lockfile installs
+                                    # from for a pnpm monorepo package (exit 3 if its versions aren't pinned)
 ```
 
 `submit` opens the pull request through GitHub's REST API (`gh api`), because GraphQL is blocked in the audit task's environment. The PR's title and body are built from the audit commits' messages, which are public anyway.
@@ -82,7 +84,7 @@ To use some packages of a monorepo rather than the whole repository, give each i
 ```
 
 - Each entry is a package of its own: its own lockfile entry, `{"source": "git:<repo>@<commit>", "path": "packages/pi-foo"}`, its own pin, `tags`, review and audit. pi-lockfile installs every pinned commit of a repository as a worktree of one clone, so packages may sit at different commits.
-- `check` handles the entries of one repository together (one `ls-remote`, one fetch), but reports each package on its own, and only as pending when something a client of it actually runs changed since its pin: its path; for an npm workspace root, the sibling packages it depends on; and, when it has dependencies, the root `package.json` and `package-lock.json` the install reads. Commits that touch only other packages leave the pin where it is, at no cost.
+- `check` handles the entries of one repository together (one `ls-remote`, one fetch), but reports each package on its own, and only as pending when something a client of it actually runs changed since its pin: its path; for an npm workspace root, the sibling packages it depends on; and, when it has dependencies, the root `package.json` and `package-lock.json` the install reads. In a pnpm monorepo, where pi-lockfile 0.4 installs the package's dependencies at the exact versions of the root `pnpm-lock.yaml`, `check` compares the package's part of that lockfile (its dependencies and theirs, with versions and checksums), listed as `pnpm-lock.yaml (<path>'s dependencies)`, not the whole file, which changes with every dependency bump anywhere in the repository. A lockfile pi-lockfile would refuse counts as a change. Commits that touch only other packages leave the pin where it is, at no cost.
 - `alsoWatch` (optional) adds more files or directories to compare, for a package that loads code from elsewhere in the repository by relative path. The audit says when one is needed.
 - A repository is watched either whole or by path, not both.
 
