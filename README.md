@@ -110,8 +110,6 @@ Lockfile entries with `path` need pi-lockfile 0.2 or later, both on clients and 
 
 To start watching a package, add an entry. The push starts its first audit, which, if it approves, adds the entry to each listed lockfile. To stop, remove the entry from `watch.json` and from the lockfiles.
 
-pi-lockfile itself is pinned in `base.json` but not watched: I bump it by hand.
-
 ## reviews.json
 
 Written only by `record`: the last reviewed commit of each package and its verdict. A commit already reviewed is not audited again, whatever the verdict.
