@@ -13,6 +13,10 @@
     {
       "source": "git:github.com/Pringled/pi-extensions@537c9d63efbd0fa03c59bc18d8467cad07f81608",
       "path": "packages/pi-background"
+    },
+    {
+      "source": "git:github.com/Pringled/pi-extensions@537c9d63efbd0fa03c59bc18d8467cad07f81608",
+      "path": "packages/pi-away"
     }
   ]
 }
