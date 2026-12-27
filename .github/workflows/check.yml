@@ -4,7 +4,7 @@ name: check upstream
 
 on:
   schedule:
-    - cron: "41 4 * * 0" # Sundays 04:41 UTC
+    - cron: "41 4 * * 6" # Saturdays 04:41 UTC
   workflow_dispatch:
   push:
     branches: [main]
