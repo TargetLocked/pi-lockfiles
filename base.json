@@ -19,7 +19,7 @@
       "path": "packages/pi-background"
     },
     {
-      "source": "git:github.com/Pringled/pi-extensions@537c9d63efbd0fa03c59bc18d8467cad07f81608",
+      "source": "git:github.com/Pringled/pi-extensions@7b13c40e4ed3e5a00d6f223b1b90b5fb8df962b0",
       "path": "packages/pi-away"
     }
   ]
