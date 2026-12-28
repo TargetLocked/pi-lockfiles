@@ -14,10 +14,10 @@
       "date": "2026-12-16"
     },
     "github.com/Pringled/pi-extensions//packages/pi-away": {
-      "commit": "537c9d63efbd0fa03c59bc18d8467cad07f81608",
-      "base": null,
+      "commit": "7b13c40e4ed3e5a00d6f223b1b90b5fb8df962b0",
+      "base": "537c9d63efbd0fa03c59bc18d8467cad07f81608",
       "verdict": "approved",
-      "date": "2026-12-20"
+      "date": "2026-12-28"
     },
     "github.com/Pringled/pi-extensions//packages/pi-background": {
       "commit": "7b13c40e4ed3e5a00d6f223b1b90b5fb8df962b0",
