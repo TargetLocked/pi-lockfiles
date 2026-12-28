@@ -17,7 +17,7 @@
       "lockfiles": [
         "base.json"
       ],
-      "note": "Runs long commands in the background and wakes pi when they finish. No release tags upstream, so it follows main"
+      "note": "Runs long commands in the background and wakes pi when they finish."
     },
     {
       "repo": "github.com/Pringled/pi-extensions",
@@ -26,7 +26,34 @@
       "lockfiles": [
         "base.json"
       ],
-      "note": "One-line recap of the session when you come back, plus /recap. No release tags upstream, so it follows main"
+      "note": "One-line recap of the session when you come back."
+    },
+    {
+      "repo": "github.com/Pringled/pi-extensions",
+      "path": "packages/pi-context-bar",
+      "track": "main",
+      "lockfiles": [
+        "base.json"
+      ],
+      "note": "A one-line footer with the model, branch, context bar and cost."
+    },
+    {
+      "repo": "github.com/Pringled/pi-extensions",
+      "path": "packages/pi-heads-up",
+      "track": "main",
+      "lockfiles": [
+        "base.json"
+      ],
+      "note": "Flags the one thing you might have missed after a task."
+    },
+    {
+      "repo": "github.com/Pringled/pi-extensions",
+      "path": "packages/pi-compress",
+      "track": "main",
+      "lockfiles": [
+        "base.json"
+      ],
+      "note": "Compaction without the wait, with a summary that keeps more and a tool to look up the rest."
     }
   ]
 }
