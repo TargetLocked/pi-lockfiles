@@ -25,6 +25,12 @@
       "verdict": "approved",
       "date": "2026-12-28"
     },
+    "github.com/Pringled/pi-extensions//packages/pi-compress": {
+      "commit": "7b13c40e4ed3e5a00d6f223b1b90b5fb8df962b0",
+      "base": null,
+      "verdict": "escalated",
+      "date": "2026-12-28"
+    },
     "github.com/Pringled/pi-extensions//packages/pi-context-bar": {
       "commit": "7b13c40e4ed3e5a00d6f223b1b90b5fb8df962b0",
       "base": null,
