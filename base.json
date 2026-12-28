@@ -8,7 +8,7 @@
       "note": "pi-lockfile itself."
     },
     {
-      "source": "git:github.com/TargetLocked/pi-auto-review@main",
+      "source": "git:github.com/TargetLocked/pi-gatehouse@main",
       "unpinned": true
     },
     {
@@ -21,10 +21,6 @@
     {
       "source": "git:github.com/Pringled/pi-extensions@537c9d63efbd0fa03c59bc18d8467cad07f81608",
       "path": "packages/pi-away"
-    },
-    {
-      "source": "git:github.com/gotgenes/pi-packages@97a359751e3f99157a03369aea1ac69706c06ca3",
-      "path": "packages/pi-permission-system"
     }
   ]
 }

@@ -11,16 +11,6 @@
       "note": "pi provider for my Bifrost gateway"
     },
     {
-      "repo": "github.com/gotgenes/pi-packages",
-      "path": "packages/pi-permission-system",
-      "track": "main",
-      "tags": "pi-permission-system-v*",
-      "lockfiles": [
-        "base.json"
-      ],
-      "note": "Permission rules for pi's tool calls"
-    },
-    {
       "repo": "github.com/Pringled/pi-extensions",
       "path": "packages/pi-background",
       "track": "main",
