@@ -38,10 +38,10 @@
       "date": "2027-01-02"
     },
     "github.com/Pringled/pi-extensions//packages/pi-heads-up": {
-      "commit": "7b13c40e4ed3e5a00d6f223b1b90b5fb8df962b0",
-      "base": null,
+      "commit": "38d69fa79097e4cd9ef76dff241552d6ecd2e3b4",
+      "base": "7b13c40e4ed3e5a00d6f223b1b90b5fb8df962b0",
       "verdict": "approved",
-      "date": "2026-12-28"
+      "date": "2027-01-02"
     }
   }
 }
