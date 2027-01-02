@@ -23,7 +23,7 @@
       "path": "packages/pi-away"
     },
     {
-      "source": "git:github.com/Pringled/pi-extensions@7b13c40e4ed3e5a00d6f223b1b90b5fb8df962b0",
+      "source": "git:github.com/Pringled/pi-extensions@38d69fa79097e4cd9ef76dff241552d6ecd2e3b4",
       "path": "packages/pi-context-bar"
     },
     {
