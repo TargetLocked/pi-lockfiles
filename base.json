@@ -29,6 +29,10 @@
     {
       "source": "git:github.com/Pringled/pi-extensions@38d69fa79097e4cd9ef76dff241552d6ecd2e3b4",
       "path": "packages/pi-heads-up"
+    },
+    {
+      "source": "git:github.com/Pringled/pi-extensions@38d69fa79097e4cd9ef76dff241552d6ecd2e3b4",
+      "path": "packages/pi-compress"
     }
   ]
 }
